@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .common import (count_parameters, events_callback, pick_device_dtype, total_steps, training_arguments)
+from .common import (count_parameters, events_callback, extra_callbacks, pick_device_dtype, total_steps, training_arguments)
 from .events import Events
 
 
@@ -29,24 +29,77 @@ def train_embeddings(job: dict[str, Any], train_ds, eval_ds, out: Path, events: 
     if cfg.get("max_length"):
         model.max_seq_length = int(cfg["max_length"])
     scored = "score" in train_ds.column_names
-    loss = losses.CoSENTLoss(model) if scored else losses.MultipleNegativesRankingLoss(model)
+    loss, name = embedding_loss(losses, model, cfg, scored)
     total, trainable = count_parameters(model)
-    events.emit("model", params=total, trainable_params=trainable, device=device, precision=precision, method="full",
-                loss=type(loss).__name__)
+    events.emit("model", params=total, trainable_params=trainable, device=device, precision=precision, method="full", loss=name)
     events.emit("data", rows_train=len(train_ds), rows_eval=len(eval_ds) if eval_ds is not None else 0)
     steps = total_steps(len(train_ds), cfg)
     extra: dict[str, Any] = {}
     if not scored:
         extra["batch_sampler"] = BatchSamplers.NO_DUPLICATES  # con negativos del propio lote, sin repetir textos
-    args = training_arguments(SentenceTransformerTrainingArguments, out, cfg, steps, precision, eval_ds is not None, **extra)
+    has_eval = eval_ds is not None
+    args = training_arguments(SentenceTransformerTrainingArguments, out, cfg, steps, precision, has_eval, events=events, grouping=False, **extra)
     trainer = SentenceTransformerTrainer(model=model, args=args, train_dataset=train_ds, eval_dataset=eval_ds, loss=loss,
-                                         callbacks=[events_callback(events, out, steps, int(cfg.get("batch_size", 1)) * int(cfg.get("grad_accum", 1)))])
+                                         callbacks=[events_callback(events, out, steps, int(cfg.get("batch_size", 1)) * int(cfg.get("grad_accum", 1))),
+                                                    *extra_callbacks(cfg, has_eval)])
     result = trainer.train(resume_from_checkpoint=job.get("resume_from") or None)
     events.stage("saving")
     target = out / "model"
     model.save_pretrained(str(target))
     return {"final_loss": round(float(result.training_loss), 5), "train_runtime_s": round(float(result.metrics.get("train_runtime", 0)), 1),
             "steps": int(result.global_step), "kind": "model", "path": str(target)}
+
+
+#: Pérdidas de embeddings que se pueden elegir: las de pares sin puntuación (negativos del propio lote) y las de pares
+#: con puntuación.
+PAIR_LOSSES = ("mnrl", "cached_mnrl", "symmetric_mnrl")
+SCORED_LOSSES = ("cosent", "angle")
+
+
+def embedding_loss(losses, model, cfg: dict[str, Any], scored: bool):
+    """La pérdida pedida (``auto``: MNRL con pares, CoSENT con puntuaciones), envuelta en Matryoshka si se dan
+    dimensiones. Devuelve ``(pérdida, nombre)``."""
+
+    choice = str(cfg.get("embed_loss") or "auto")
+    if choice == "auto":
+        choice = "cosent" if scored else "mnrl"
+    if scored and choice in PAIR_LOSSES:
+        raise ValueError(f"La pérdida «{choice}» usa pares sin puntuación; estos datos traen una puntuación por par: usa CoSENT o AnglE.")
+    if not scored and choice in SCORED_LOSSES:
+        raise ValueError(f"La pérdida «{choice}» necesita una puntuación por par; estos datos son pares sin puntuación: usa MNRL.")
+    if choice == "mnrl":
+        loss = losses.MultipleNegativesRankingLoss(model)
+    elif choice == "cached_mnrl":
+        loss = losses.CachedMultipleNegativesRankingLoss(model, mini_batch_size=max(1, int(cfg.get("mini_batch_size") or 32)))
+    elif choice == "symmetric_mnrl":
+        loss = losses.MultipleNegativesSymmetricRankingLoss(model)
+    elif choice == "cosent":
+        loss = losses.CoSENTLoss(model)
+    elif choice == "angle":
+        loss = losses.AnglELoss(model)
+    else:
+        raise ValueError(f"Pérdida de embeddings desconocida: {choice}")
+    name = type(loss).__name__
+    # sentence-transformers 6 renombró get_sentence_embedding_dimension
+    size = getattr(model, "get_embedding_dimension", None) or model.get_sentence_embedding_dimension
+    dims = matryoshka_dims(cfg.get("matryoshka_dims"), size())
+    if dims:
+        loss = losses.MatryoshkaLoss(model, loss, matryoshka_dims=dims)
+        name = f"Matryoshka({name}; {', '.join(map(str, dims))})"
+    return loss, name
+
+
+def matryoshka_dims(value: Any, full: int | None) -> list[int]:
+    """``"768, 256, 64"`` → ``[768, 256, 64]``: de mayor a menor, sin pasar del tamaño del modelo y con el tamaño
+    completo siempre incluido. Vacío → sin Matryoshka."""
+
+    if not value:
+        return []
+    items = value if isinstance(value, list) else str(value).replace(";", ",").split(",")
+    dims = {int(str(item).strip()) for item in items if str(item).strip().isdigit()}
+    if full:
+        dims = {dim for dim in dims if 0 < dim <= full} | {full}
+    return sorted(dims, reverse=True) if len(dims) > 1 else []
 
 
 def _sequence_model(model_cfg: dict[str, Any], num_labels: int, labels: list[str] | None = None):
@@ -124,10 +177,12 @@ def train_sequence(job: dict[str, Any], train_ds, eval_ds, out: Path, events: Ev
         return {"accuracy": float((np.asarray(logits).argmax(-1) == np.asarray(gold)).mean())}
 
     steps = total_steps(len(train_ds), cfg)
-    args = training_arguments(TrainingArguments, out, cfg, steps, precision, eval_ds is not None)
+    has_eval = eval_ds is not None
+    args = training_arguments(TrainingArguments, out, cfg, steps, precision, has_eval, events=events, smoothing=task == "classification")
     trainer = PairTrainer(model=model, args=args, train_dataset=train_ds, eval_dataset=eval_ds, data_collator=DataCollatorWithPadding(tokenizer),
-                          compute_metrics=metrics if eval_ds is not None else None,
-                          callbacks=[events_callback(events, out, steps, int(cfg.get("batch_size", 1)) * int(cfg.get("grad_accum", 1)))])
+                          compute_metrics=metrics if has_eval else None,
+                          callbacks=[events_callback(events, out, steps, int(cfg.get("batch_size", 1)) * int(cfg.get("grad_accum", 1))),
+                                     *extra_callbacks(cfg, has_eval)])
     result = trainer.train(resume_from_checkpoint=job.get("resume_from") or None)
     events.stage("saving")
     target = out / "model"

@@ -225,6 +225,18 @@ def normalize(ds, task: str, fmt: str, mapping: dict[str, str], seed: int = 42):
     raise ValueError(f"Tarea desconocida: {task}")
 
 
+def with_system(ds, system: str):
+    """Pone ``system`` como primer mensaje de las conversaciones que no traen uno propio."""
+
+    def add(row):
+        messages = list(row["messages"])
+        if not messages or messages[0]["role"] != "system":
+            messages = [{"role": "system", "content": system}] + messages
+        return {"messages": messages}
+
+    return ds.map(add)
+
+
 def prepare(spec: dict[str, Any], task: str, base: Path | None = None, seed: int = 42):
     """Carga, detecta el formato, normaliza y separa la evaluación. Devuelve ``(train, eval, info)``."""
 
@@ -248,6 +260,10 @@ def prepare(spec: dict[str, Any], task: str, base: Path | None = None, seed: int
             size = max(1, min(int(len(train) * fraction), 2000))
             split = train.train_test_split(test_size=size, seed=seed)
             train, evaluation = split["train"], split["test"]
+    system = str(spec.get("system_prompt") or "").strip()
+    if system and "messages" in train.column_names:
+        train = with_system(train, system)
+        evaluation = with_system(evaluation, system) if evaluation is not None else None
     info = {"format": fmt, "columns": mapping, "rows_train": len(train), "rows_eval": len(evaluation) if evaluation is not None else 0}
     return train, evaluation, info
 

@@ -56,17 +56,19 @@ export function Field({ label, help, children }: { label: ReactNode; help?: Reac
   );
 }
 
-export function NumberInput({ value, onChange, step, min, max, mono = true }: { value: number | null; onChange: (v: number | null) => void; step?: number; min?: number; max?: number; mono?: boolean }) {
+export function NumberInput({ value, onChange, step, min, max, mono = true, placeholder }: {
+  value: number | null; onChange: (v: number | null) => void; step?: number; min?: number; max?: number; mono?: boolean; placeholder?: string;
+}) {
   return (
-    <input className={`input ${mono ? "mono" : ""}`} type="number" value={value ?? ""} step={step} min={min} max={max}
+    <input className={`input ${mono ? "mono" : ""}`} type="number" value={value ?? ""} step={step} min={min} max={max} placeholder={placeholder}
       onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))} />
   );
 }
 
-export function Toggle({ checked, onChange, children }: { checked: boolean; onChange: (v: boolean) => void; children: ReactNode }) {
+export function Toggle({ checked, onChange, children, disabled }: { checked: boolean; onChange: (v: boolean) => void; children: ReactNode; disabled?: boolean }) {
   return (
-    <label className="toggle">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className={`toggle ${disabled ? "disabled" : ""}`}>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
       <span>{children}</span>
     </label>
   );

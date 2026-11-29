@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Activity, Home as HomeIcon, Plus, Settings as SettingsIcon } from "lucide-react";
+import { Activity, Home as HomeIcon, Plus, Server, Settings as SettingsIcon } from "lucide-react";
 import { api, on } from "./lib/api";
 import { useT } from "./lib/i18n";
 import { useStore } from "./lib/store";
@@ -10,10 +10,11 @@ import { NewJob } from "./pages/NewJob";
 import { Runs } from "./pages/Runs";
 import { RunDetail } from "./pages/RunDetail";
 import { Settings } from "./pages/Settings";
+import { Environments } from "./pages/Environments";
 
 export function App() {
   const t = useT();
-  const { page, go, theme, lang, setSystem, setEngine } = useStore();
+  const { page, go, theme, lang, mode, setMode, setSystem, setEngine, setEnvs } = useStore();
   const [active, setActive] = useState(0);
 
   useEffect(() => {
@@ -25,16 +26,18 @@ export function App() {
   useEffect(() => {
     api.systemInfo().then(setSystem).catch(() => setSystem(null));
     api.engineStatus().then(setEngine).catch(() => setEngine(null));
+    api.envList().then(setEnvs).catch(() => setEnvs([]));
     const count = () => api.jobList().then((jobs) => setActive(jobs.filter((j) => ["running", "preparing", "provisioning"].includes(j.status)).length)).catch(() => undefined);
     count();
     const stop = on<JobMeta>("job-meta", () => count());
     return () => { stop.then((u) => u()); };
-  }, [setSystem, setEngine]);
+  }, [setSystem, setEngine, setEnvs]);
 
   const nav: { page: Page; label: string; icon: typeof HomeIcon; count?: number }[] = [
     { page: "home", label: t("nav.home"), icon: HomeIcon },
     { page: "new", label: t("nav.new"), icon: Plus },
     { page: "runs", label: t("nav.runs"), icon: Activity, count: active || undefined },
+    { page: "envs", label: t("nav.envs"), icon: Server },
     { page: "settings", label: t("nav.settings"), icon: SettingsIcon },
   ];
 
@@ -55,6 +58,18 @@ export function App() {
             </button>
           ))}
         </nav>
+        <div className="mode-switch" role="radiogroup" aria-label={t("mode.label")}>
+          <span className="label-mono">{t("mode.label")}</span>
+          <div className="options">
+            {(["simple", "advanced"] as const).map((m) => (
+              <button key={m} type="button" role="radio" aria-checked={mode === m} className={mode === m ? "on" : ""} onClick={() => setMode(m)}
+                title={t(m === "simple" ? "mode.simpleHelp" : "mode.advancedHelp")}>
+                {t(m === "simple" ? "mode.simple" : "mode.advanced")}
+              </button>
+            ))}
+          </div>
+          <span className="help">{t(mode === "simple" ? "mode.simpleHelp" : "mode.advancedHelp")}</span>
+        </div>
         <div className="foot">{t("foot.text")}<div className="mono" style={{ marginTop: 6 }}>v0.1.0</div></div>
       </aside>
       <main className="main">
@@ -62,6 +77,7 @@ export function App() {
         {page === "new" && <NewJob />}
         {page === "runs" && <Runs />}
         {page === "run" && <RunDetail />}
+        {page === "envs" && <Environments />}
         {page === "settings" && <Settings />}
       </main>
     </div>

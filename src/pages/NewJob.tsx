@@ -1,12 +1,12 @@
-import { useState } from "react";
-import { ArrowLeft, ArrowRight, Rocket, RotateCcw } from "lucide-react";
+import { useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, Check, ClipboardCopy, FileUp, Rocket, RotateCcw } from "lucide-react";
 import { api } from "../lib/api";
 import { useT, type Key } from "../lib/i18n";
 import { useStore } from "../lib/store";
-import { estimateSteps, estimateVram } from "../lib/presets";
+import { CAUSAL, completeDraft, estimateSteps, estimateVram } from "../lib/presets";
 import * as f from "../lib/format";
 import type { Draft } from "../lib/types";
-import { Leader, Notice, Panel, Spinner } from "../components/ui";
+import { Leader, Notice, Panel, Segmented, Spinner } from "../components/ui";
 import { ModelStep } from "./ModelStep";
 import { DataStep } from "./DataStep";
 import { TrainStep } from "./TrainStep";
@@ -32,10 +32,10 @@ export function missing(draft: Draft): string[][] {
 
 export function NewJob() {
   const t = useT();
-  const { step, setStep, draft, resetDraft, openRun } = useStore();
+  const { step, setStep, draft, resetDraft, openRun, mode, setMode } = useStore();
   const gaps = missing(draft);
-  const summary = [draft.model.id.split("/").pop(), draft.data.train ? f.basename(draft.data.train) : "", t(`method.${draft.method}` as const),
-    t(`compute.${draft.target.kind}` as const), ""];
+  const where = draft.target.kind === "ssh" && draft.target.name ? draft.target.name : t(`compute.${draft.target.kind}` as const);
+  const summary = [draft.model.id.split("/").pop(), draft.data.train ? f.basename(draft.data.train) : "", t(`method.${draft.method}` as const), where, ""];
   return (
     <div className="page fade-in">
       <div className="page-head">
@@ -43,7 +43,10 @@ export function NewJob() {
           <span className="eyebrow">{t("nav.new")}</span>
           <h1>{t(STEPS[step])}</h1>
         </div>
-        <button className="btn ghost small" onClick={resetDraft}><RotateCcw size={14} />{t("wiz.discard")}</button>
+        <div className="row">
+          <Segmented value={mode} onChange={setMode} options={[{ value: "simple", label: t("mode.simple") }, { value: "advanced", label: t("mode.advanced") }]} />
+          <button className="btn ghost small" onClick={resetDraft}><RotateCcw size={14} />{t("wiz.discard")}</button>
+        </div>
       </div>
       <nav className="steps" aria-label="pasos">
         {STEPS.map((key, i) => (
@@ -73,7 +76,8 @@ export function NewJob() {
 
 function Review({ onLaunched }: { onLaunched: (id: string) => void }) {
   const t = useT();
-  const { draft, model, rows } = useStore();
+  const { draft, model, rows, mode } = useStore();
+  const advanced = mode === "advanced";
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const gaps = missing(draft).flat();
@@ -118,7 +122,7 @@ function Review({ onLaunched }: { onLaunched: (id: string) => void }) {
           <Leader k={t("review.steps")} v={steps ? `≈ ${steps.toLocaleString()}` : "—"} />
           <Leader k={t("train.memory")} v={estimate ? `≈ ${f.gb(estimate.total)}` : "—"} />
           <hr className="rule" />
-          <Leader k={t("wiz.compute")} v={target.kind === "local" ? t("compute.local") : target.kind === "ssh" ? `${target.user}@${target.host}:${target.port}`
+          <Leader k={t("wiz.compute")} v={target.kind === "local" ? t("compute.local") : target.kind === "ssh" ? `${target.name ? `${target.name} · ` : ""}${target.user}@${target.host}:${target.port}`
             : target.kind === "runpod" ? `RunPod · ${target.gpu.replace("NVIDIA ", "")} · ${f.money(target.price_hour)}/h` : `Vast.ai · ${target.gpu} · ${f.money(target.price_hour)}/h`} />
           {cloud && <Leader k={t("compute.budget")} v={f.money((target as { budget_usd: number }).budget_usd)} />}
           {draft.output.merge && <Leader k={t("train.output")} v="adaptador + modelo unido" />}
@@ -126,6 +130,8 @@ function Review({ onLaunched }: { onLaunched: (id: string) => void }) {
         </div>
       </Panel>
       <div className="stack">
+        {advanced && <AdvancedReview />}
+        {advanced && <ConfigPanel />}
         {gaps.length > 0 && <Notice tone="warn">{t("review.missing", { what: gaps.join(", ") })}</Notice>}
         {cloud && <Notice tone="warn">{t("review.cloudNote")}</Notice>}
         {error && <Notice tone="danger"><span className="small mono" style={{ whiteSpace: "pre-wrap" }}>{error}</span></Notice>}
@@ -134,5 +140,76 @@ function Review({ onLaunched }: { onLaunched: (id: string) => void }) {
         </button>
       </div>
     </div>
+  );
+}
+
+function yes(value: boolean) {
+  return value ? "sí" : "no";
+}
+
+/** Los ajustes del modo avanzado, para revisarlos antes de lanzar. */
+function AdvancedReview() {
+  const t = useT();
+  const { draft } = useStore();
+  const train = draft.train;
+  const lora = draft.lora;
+  const lora_on = CAUSAL.includes(draft.task) && draft.method !== "full";
+  return (
+    <Panel title={t("review.advanced")}>
+      <div className="leaders small">
+        <Leader k={t("train.optimizer")} v={train.optimizer} />
+        <Leader k={t("train.scheduler")} v={train.scheduler === "cosine_with_min_lr" ? `${train.scheduler} · ${f.num(train.min_lr_ratio)}` : train.scheduler} />
+        <Leader k={t("train.warmup")} v={f.num(train.warmup_ratio)} />
+        <Leader k={t("train.wd")} v={f.num(train.weight_decay)} />
+        <Leader k={t("train.clip")} v={f.num(train.max_grad_norm)} />
+        <Leader k={t("train.precision")} v={train.precision} />
+        {CAUSAL.includes(draft.task) && <Leader k={t("train.attention")} v={train.attention} />}
+        {lora_on && <Leader k="LoRA" v={`r ${lora.r} · α ${lora.alpha} · ${lora.target_modules}${lora.rslora ? " · rsLoRA" : ""}${lora.dora ? " · DoRA" : ""}`} title={lora.target_modules} />}
+        <Leader k={t("train.early")} v={train.early_stopping > 0 ? train.early_stopping : yes(train.best_at_end)} />
+        {draft.task === "sft" && <Leader k={t("train.neftune")} v={train.neftune || "no"} />}
+        {draft.task === "sft" && <Leader k={t("data.system")} v={draft.data.system_prompt.trim() ? `${draft.data.system_prompt.trim().slice(0, 40)}…` : "—"} title={draft.data.system_prompt} />}
+        {draft.task === "embeddings" && <Leader k={t("train.embedLoss")} v={`${train.embed_loss}${train.matryoshka_dims ? ` · Matryoshka ${train.matryoshka_dims}` : ""}`} />}
+        {draft.task === "classification" && <Leader k={t("train.smoothing")} v={f.num(train.label_smoothing)} />}
+        <Leader k={t("data.eval")} v={draft.data.eval ? (draft.data.source === "hub" ? `split ${draft.data.eval_split}` : f.basename(draft.data.eval)) : `${Math.round(draft.data.eval_fraction * 100)} %`} />
+        <Leader k={t("train.seed")} v={train.seed} />
+      </div>
+    </Panel>
+  );
+}
+
+/** Copiar el borrador como JSON o cargar uno guardado (para repetir un ajuste o compartirlo). */
+function ConfigPanel() {
+  const t = useT();
+  const { draft, edit } = useStore();
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const copy = async () => {
+    await navigator.clipboard?.writeText(JSON.stringify(draft, null, 2));
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+  const load = async (file: File | undefined) => {
+    setError(null);
+    if (!file) return;
+    try {
+      const value = JSON.parse(await file.text());
+      if (!value || typeof value !== "object" || typeof value.task !== "string" || typeof value.model?.id !== "string") throw new Error("bad");
+      edit((d) => completeDraft(value as Partial<Draft>, d.target));
+    } catch {
+      setError(t("review.loadError"));
+    }
+  };
+  return (
+    <Panel title={t("review.config")} hint={t("review.configHelp")}>
+      <div className="stack">
+        <div className="row wrap">
+          <button className="btn small" onClick={copy}>{copied ? <Check size={14} /> : <ClipboardCopy size={14} />}{copied ? t("review.copied") : t("review.copy")}</button>
+          <button className="btn small" onClick={() => input.current?.click()}><FileUp size={14} />{t("review.load")}</button>
+          <input ref={input} type="file" accept=".json,application/json" hidden onChange={(e) => { load(e.target.files?.[0]); e.target.value = ""; }} />
+        </div>
+        {error && <Notice tone="danger">{error}</Notice>}
+      </div>
+    </Panel>
   );
 }

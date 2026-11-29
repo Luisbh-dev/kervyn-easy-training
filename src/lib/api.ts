@@ -2,7 +2,7 @@
 // con datos de ejemplo, para poder ver todas las pantallas sin GPU ni claves.
 
 import type {
-  CloudGpu, Draft, EngineStatus, FilePreview, JobEvent, JobMeta, ModelDetail, ModelSummary, RemoteInfo, SystemInfo, Task,
+  CloudGpu, Draft, EngineStatus, FilePreview, JobEvent, JobMeta, ModelDetail, ModelSummary, RemoteInfo, SshEnv, SystemInfo, Task,
 } from "./types";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -53,6 +53,10 @@ export const api = {
   cloudPublicKey: () => call<string>("cloud_public_key"),
   cloudLive: () => call<{ id: string; name: string; status: string; cloud: JobMeta["cloud"] }[]>("cloud_live"),
   cloudDelete: (id: string) => call<boolean>("cloud_delete", { id }),
+  envList: () => call<SshEnv[]>("env_list"),
+  envSave: (env: SshEnv) => call<SshEnv>("env_save", { env }),
+  envDelete: (id: string) => call<void>("env_delete", { id }),
+  envCheck: (id: string) => call<SshEnv>("env_check", { id }),
 };
 
 export async function pickFile(directory = false): Promise<string | null> {
@@ -137,8 +141,36 @@ const mockJobs: JobMeta[] = [
     remote_dir: null, downloaded: true },
 ];
 
+const a100 = { vendor: "NVIDIA", name: "NVIDIA A100-SXM4-80GB", memory_gb: 80, driver: "550.54", cuda: "12.4", supported: true, note: null };
+let mockEnvs: SshEnv[] = [
+  { id: "ssh-1", name: "Servidor del laboratorio", host: "gpu.laboratorio.example", port: 22, user: "ubuntu", key: "~/.ssh/id_ed25519", notes: "2 × A100 · fines de semana",
+    probe: { ok: true, message: "Conectado", gpus: [a100, a100], os: "Linux 6.8.0", python: "Python 3.12.3", disk: "/dev/nvme0n1 1.8T 410G 1.4T 23% /" },
+    checked: new Date(Date.now() - 25 * 60_000).toISOString(), created: "2026-11-20T10:00:00Z" },
+  { id: "ssh-2", name: "Torre de casa", host: "192.168.1.40", port: 2222, user: "yo", key: null, notes: null,
+    probe: { ok: false, message: "ssh: connect to host 192.168.1.40 port 2222: Connection timed out", gpus: [], os: null, python: null, disk: null },
+    checked: new Date(Date.now() - 3 * 3600_000).toISOString(), created: "2026-11-24T18:00:00Z" },
+];
+
 function mock(cmd: string, args?: Record<string, unknown>): unknown {
   switch (cmd) {
+    case "env_list":
+      return mockEnvs;
+    case "env_save": {
+      const env = { ...(args?.env as SshEnv) };
+      if (!env.id) env.id = `ssh-${Date.now()}`;
+      mockEnvs = mockEnvs.some((e) => e.id === env.id) ? mockEnvs.map((e) => (e.id === env.id ? env : e)) : [...mockEnvs, env];
+      return env;
+    }
+    case "env_delete":
+      mockEnvs = mockEnvs.filter((e) => e.id !== args?.id);
+      return null;
+    case "env_check": {
+      const env = mockEnvs.find((e) => e.id === args?.id)!;
+      const checked = { ...env, checked: new Date().toISOString(), probe: env.probe?.ok ? env.probe : { ok: true, message: "Conectado",
+        gpus: [{ ...a100, name: "NVIDIA GeForce RTX 3090", memory_gb: 24 }], os: "Linux 6.11.0", python: "Python 3.12.7", disk: "/dev/sda2 931G 220G 711G 24% /" } };
+      mockEnvs = mockEnvs.map((e) => (e.id === env.id ? checked : e));
+      return checked;
+    }
     case "system_info":
       return { os: "Windows 11 Pro", arch: "x86_64", host: "estudio", cpu: "AMD Ryzen 9 7950X", cpus: 32, ram_gb: 63.7, disk_free_gb: 812,
         gpus: [{ vendor: "NVIDIA", name: "NVIDIA GeForce RTX 4090", memory_gb: 24, driver: "566.14", cuda: "12.7", supported: true, note: null }], ssh: true };
@@ -146,7 +178,7 @@ function mock(cmd: string, args?: Record<string, unknown>): unknown {
       return { uv: "uv 0.13.8", env: "C:\\Users\\yo\\AppData\\Roaming\\ai.kervyn.easytraining\\python\\env", ready: true,
         detect: { torch: "2.15.0+cu128", cuda: true, devices: [{ name: "NVIDIA GeForce RTX 4090", memory_gb: 24 }] }, message: null };
     case "secrets_status":
-      return { hf_token: { set: true, masked: "hf_x…9QzA" }, runpod_api_key: { set: false }, vast_api_key: { set: false } };
+      return { hf_token: { set: true, masked: "hf_x…9QzA" }, runpod_api_key: { set: true, masked: "rpa_…K2Lm" }, vast_api_key: { set: false } };
     case "hf_kervyn":
       return kervynModels;
     case "hf_search": {

@@ -4,6 +4,7 @@
 
 mod cloud;
 mod engine;
+mod envs;
 mod files;
 mod hf;
 mod jobs;
@@ -180,6 +181,28 @@ async fn ssh_probe(host: String, port: u16, user: String, key: Option<String>) -
     Ok(remote::value_of(&remote::probe(&ssh).await))
 }
 
+// ---------------------------------------------------------------------------------------------- entornos
+
+#[tauri::command]
+fn env_list(app: AppHandle) -> Res<Vec<envs::SshEnv>> {
+    envs::list(&app)
+}
+
+#[tauri::command]
+fn env_save(app: AppHandle, env: envs::SshEnv) -> Res<envs::SshEnv> {
+    envs::save(&app, env)
+}
+
+#[tauri::command]
+fn env_delete(app: AppHandle, id: String) -> Res<()> {
+    envs::delete(&app, &id)
+}
+
+#[tauri::command]
+async fn env_check(app: AppHandle, id: String) -> Res<envs::SshEnv> {
+    envs::check(&app, &id).await
+}
+
 #[tauri::command]
 async fn runpod_gpus(cloud: String, region: String) -> Res<Vec<cloud::CloudGpu>> {
     cloud::runpod_gpus(&cloud, &region).await
@@ -225,7 +248,7 @@ pub fn run() {
             system_info, engine_status, engine_setup, secrets_status, secret_set, secret_delete, hf_kervyn, hf_search, hf_model,
             hf_dataset_preview, preview_file, engine_inspect, job_create, job_start, job_stop, job_list, job_get, job_delete,
             job_reattach, job_generate, ssh_probe, runpod_gpus, runpod_balance, vast_offers, vast_balance, cloud_public_key,
-            cloud_live, cloud_delete
+            cloud_live, cloud_delete, env_list, env_save, env_delete, env_check
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo arrancar Kervyn Easy Training");

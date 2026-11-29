@@ -13,7 +13,7 @@ const KEYS: { name: string; label: Key; help?: Key; url: string }[] = [
 
 export function Settings() {
   const t = useT();
-  const { theme, setTheme, lang, setLang } = useStore();
+  const { theme, setTheme, lang, setLang, mode, setMode } = useStore();
   const [status, setStatus] = useState<Record<string, { set: boolean; masked?: string; error?: string }>>({});
   const [values, setValues] = useState<Record<string, string>>({});
   const [publicKey, setPublicKey] = useState<string | null>(null);
@@ -68,6 +68,9 @@ export function Settings() {
           </Field>
           <Field label={t("set.lang")}>
             <Segmented value={lang} onChange={setLang} options={[{ value: "es", label: "Español" }, { value: "en", label: "English" }]} />
+          </Field>
+          <Field label={t("set.mode")} help={t(mode === "simple" ? "mode.simpleHelp" : "mode.advancedHelp")}>
+            <Segmented value={mode} onChange={setMode} options={[{ value: "simple", label: t("mode.simple") }, { value: "advanced", label: t("mode.advanced") }]} />
           </Field>
         </div>
       </Panel>

@@ -1,8 +1,8 @@
-// Estado de la interfaz: página, borrador del ajuste en curso, máquina detectada y preferencias.
+// Estado de la interfaz: página, borrador del ajuste en curso, máquina detectada, entornos guardados y preferencias.
 
 import { create } from "zustand";
-import { newDraft } from "./presets";
-import type { Draft, EngineStatus, ModelDetail, Page, SystemInfo } from "./types";
+import { newDraft, targetFor, type Preset } from "./presets";
+import type { Draft, EngineStatus, Mode, ModelDetail, Page, SshEnv, SystemInfo } from "./types";
 
 type Lang = "es" | "en";
 type Theme = "auto" | "light" | "dark";
@@ -29,44 +29,75 @@ interface State {
   step: number;
   lang: Lang;
   theme: Theme;
+  /** Sencillo: lo justo para entrenar bien sin saber de hiperparámetros. Avanzado: todos los ajustes. */
+  mode: Mode;
   draft: Draft;
+  preset: Preset;
   model: ModelDetail | null;
   rows: number | null;
   system: SystemInfo | null;
   engine: EngineStatus | null;
+  /** Servidores SSH guardados en «Entornos». */
+  envs: SshEnv[];
+  /** Entorno con el que empieza cada ajuste nuevo: `local`, `runpod`, `vast` o `ssh:<id>`. */
+  defaultEnv: string;
   go: (page: Page) => void;
   openRun: (id: string) => void;
   setStep: (step: number) => void;
   edit: (change: (draft: Draft) => Draft) => void;
   resetDraft: () => void;
+  setPreset: (preset: Preset) => void;
   setModel: (model: ModelDetail | null) => void;
   setRows: (rows: number | null) => void;
   setSystem: (system: SystemInfo | null) => void;
   setEngine: (engine: EngineStatus | null) => void;
+  setEnvs: (envs: SshEnv[]) => void;
+  setDefaultEnv: (env: string) => void;
   setLang: (lang: Lang) => void;
   setTheme: (theme: Theme) => void;
+  setMode: (mode: Mode) => void;
 }
 
-export const useStore = create<State>((set) => ({
+export const useStore = create<State>((set, get) => ({
   page: "home",
   runId: null,
   step: 0,
   lang: saved<Lang>("ket.lang", "es"),
   theme: saved<Theme>("ket.theme", "auto"),
+  mode: saved<Mode>("ket.mode", "simple"),
   draft: newDraft(),
+  preset: "balanced",
   model: null,
   rows: null,
   system: null,
   engine: null,
+  envs: [],
+  defaultEnv: saved<string>("ket.defaultEnv", "local"),
   go: (page) => set({ page }),
   openRun: (id) => set({ page: "run", runId: id }),
   setStep: (step) => set({ step }),
   edit: (change) => set((state) => ({ draft: change(state.draft) })),
-  resetDraft: () => set({ draft: newDraft(), model: null, rows: null, step: 0 }),
+  resetDraft: () => set({ draft: newDraft(targetFor(get().defaultEnv, get().envs)), model: null, rows: null, step: 0, preset: "balanced" }),
+  setPreset: (preset) => set({ preset }),
   setModel: (model) => set({ model }),
   setRows: (rows) => set({ rows }),
   setSystem: (system) => set({ system }),
   setEngine: (engine) => set({ engine }),
+  setEnvs: (envs) => set((state) => {
+    // el borrador que apunta a un servidor guardado se queda con sus datos al día (o vuelve a esta máquina si se borró)
+    const target = state.draft.target;
+    if (target.kind !== "ssh" || !target.env_id) return { envs };
+    const server = envs.find((e) => e.id === target.env_id);
+    return { envs, draft: { ...state.draft, target: server ? targetFor(`ssh:${server.id}`, envs) : { kind: "local" } } };
+  }),
+  setDefaultEnv: (env) => {
+    save("ket.defaultEnv", env);
+    set((state) => {
+      // si el borrador está sin empezar, empieza ya en el entorno elegido
+      const fresh = !state.draft.model.id && !state.draft.data.train;
+      return fresh ? { defaultEnv: env, draft: { ...state.draft, target: targetFor(env, state.envs) } } : { defaultEnv: env };
+    });
+  },
   setLang: (lang) => {
     save("ket.lang", lang);
     set({ lang });
@@ -74,5 +105,9 @@ export const useStore = create<State>((set) => ({
   setTheme: (theme) => {
     save("ket.theme", theme);
     set({ theme });
+  },
+  setMode: (mode) => {
+    save("ket.mode", mode);
+    set({ mode });
   },
 }));

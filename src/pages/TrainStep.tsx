@@ -1,11 +1,13 @@
-import { useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import type { ReactNode } from "react";
+import { SlidersHorizontal } from "lucide-react";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
-import { applyPreset, CAUSAL, estimateVram, fit, methodsFor, type Preset } from "../lib/presets";
+import {
+  advancedChanges, applyPreset, CAUSAL, EMBED_LOSSES, estimateVram, fit, methodsFor, OPTIMIZERS, recommendMethod, resetAdvanced, SCHEDULERS, type Preset,
+} from "../lib/presets";
 import * as f from "../lib/format";
-import type { Method, TrainConfig } from "../lib/types";
-import { Badge, Field, Meter, Notice, NumberInput, Panel, Segmented, Toggle } from "../components/ui";
+import type { LoraConfig, Method, TrainConfig } from "../lib/types";
+import { Badge, Field, Leader, Meter, Notice, NumberInput, Panel, Segmented, Toggle } from "../components/ui";
 
 /** Memoria de la GPU donde se va a entrenar (la elegida en «Dónde» o la de esta máquina). */
 export function targetMemory(): number | null {
@@ -15,17 +17,18 @@ export function targetMemory(): number | null {
   return (target as { memory_gb?: number }).memory_gb ?? null;
 }
 
+const PRESETS: Preset[] = ["fast", "balanced", "quality"];
+
 export function TrainStep() {
   const t = useT();
-  const { draft, edit, model } = useStore();
-  const [advanced, setAdvanced] = useState(false);
-  const [preset, setPreset] = useState<Preset>("balanced");
+  const { draft, edit, model, mode, preset, setPreset } = useStore();
   const train = draft.train;
-  const causal = CAUSAL.includes(draft.task);
   const memory = targetMemory();
-  const setTrain = (change: Partial<TrainConfig>) => edit((d) => ({ ...d, train: { ...d.train, ...change } }));
   const estimate = estimateVram(model?.params ?? null, draft.task, draft.method, train, draft.lora.r);
   const status = fit(estimate?.total ?? null, memory);
+  const recommended = recommendMethod(model?.params ?? null, draft.task, train, memory);
+  const advanced = mode === "advanced";
+  const choosePreset = (p: Preset) => { setPreset(p); edit((d) => ({ ...d, train: applyPreset(d.train, d.task, p) })); };
 
   return (
     <div className="stack loose">
@@ -34,10 +37,11 @@ export function TrainStep() {
           {methodsFor(draft.task).map((method: Method) => {
             const e = estimateVram(model?.params ?? null, draft.task, method, train, draft.lora.r);
             const s = fit(e?.total ?? null, memory);
+            const causal = CAUSAL.includes(draft.task);
             return (
               <button key={method} className={`choice ${draft.method === method ? "on" : ""}`} aria-pressed={draft.method === method}
                 onClick={() => edit((d) => ({ ...d, method, train: { ...d.train, lr: method === "full" ? (causal ? 1e-5 : d.train.lr) : causal ? 2e-4 : d.train.lr } }))}>
-                <span className="title">{t(`method.${method}` as const)}</span>
+                <span className="title">{t(`method.${method}` as const)}{methodsFor(draft.task).length > 1 && method === recommended && <Badge tone="blue">{t("train.recommended")}</Badge>}</span>
                 <span className="desc">{t(`method.${method}.d` as const)}</span>
                 {e && (
                   <span className="row">
@@ -54,88 +58,11 @@ export function TrainStep() {
       </Panel>
 
       <div className="grid" style={{ gridTemplateColumns: "minmax(0, 1.5fr) minmax(0, 1fr)", alignItems: "start" }}>
-        <Panel title={t("train.basic")} actions={
-          <Segmented value={preset} onChange={(p) => { setPreset(p); edit((d) => ({ ...d, train: applyPreset(d.train, d.task, p) })); }}
-            options={[{ value: "fast", label: t("train.fast") }, { value: "balanced", label: t("train.balanced") }, { value: "quality", label: t("train.quality") }]} />
-        }>
-          <div className="stack">
-            <div className="grid three">
-              <Field label={t("train.epochs")} help={t("train.epochsHelp")}>
-                <NumberInput value={train.epochs} min={0.1} step={0.5} onChange={(v) => setTrain({ epochs: v ?? 1 })} />
-              </Field>
-              <Field label={t("train.lr")}>
-                <input className="input mono" value={train.lr} onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) setTrain({ lr: v }); }} />
-              </Field>
-              <Field label={t("train.maxLength")}>
-                <select className="select" value={train.max_length} onChange={(e) => setTrain({ max_length: Number(e.target.value) })}>
-                  {[128, 256, 512, 1024, 2048, 4096, 8192, 16384].map((n) => <option key={n} value={n}>{n.toLocaleString()}</option>)}
-                </select>
-              </Field>
-              <Field label={t("train.batch")}>
-                <NumberInput value={train.batch_size} min={1} onChange={(v) => setTrain({ batch_size: Math.max(1, Math.round(v ?? 1)) })} />
-              </Field>
-              <Field label={t("train.accum")} help={t("train.effective", { n: train.batch_size * train.grad_accum })}>
-                <NumberInput value={train.grad_accum} min={1} onChange={(v) => setTrain({ grad_accum: Math.max(1, Math.round(v ?? 1)) })} />
-              </Field>
-              {draft.method !== "full" && (
-                <Field label={t("train.loraR")}>
-                  <select className="select" value={draft.lora.r} onChange={(e) => {
-                    const r = Number(e.target.value);
-                    edit((d) => ({ ...d, lora: { ...d.lora, r, alpha: r * 2 } }));
-                  }}>
-                    {[4, 8, 16, 32, 64, 128].map((n) => <option key={n} value={n}>{n}</option>)}
-                  </select>
-                </Field>
-              )}
-            </div>
-            {draft.task === "sft" && (
-              <Toggle checked={train.assistant_only_loss} onChange={(v) => setTrain({ assistant_only_loss: v })}>{t("train.assistantOnly")}</Toggle>
-            )}
-            <button className="btn ghost small" style={{ alignSelf: "flex-start" }} onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}>
-              {advanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}{t("train.advanced")}
-            </button>
-            {advanced && (
-              <div className="grid three fade-in">
-                <Field label={t("train.scheduler")}>
-                  <select className="select" value={train.scheduler} onChange={(e) => setTrain({ scheduler: e.target.value })}>
-                    {["cosine", "linear", "constant_with_warmup"].map((s) => <option key={s}>{s}</option>)}
-                  </select>
-                </Field>
-                <Field label={t("train.warmup")}>
-                  <NumberInput value={train.warmup_ratio} step={0.01} min={0} max={0.5} onChange={(v) => setTrain({ warmup_ratio: v ?? 0 })} />
-                </Field>
-                <Field label={t("train.wd")}>
-                  <NumberInput value={train.weight_decay} step={0.01} min={0} onChange={(v) => setTrain({ weight_decay: v ?? 0 })} />
-                </Field>
-                <Field label={t("train.precision")}>
-                  <select className="select" value={train.precision} onChange={(e) => setTrain({ precision: e.target.value as TrainConfig["precision"] })}>
-                    {["auto", "bf16", "fp16", "fp32"].map((p) => <option key={p}>{p}</option>)}
-                  </select>
-                </Field>
-                <Field label={t("train.seed")}><NumberInput value={train.seed} onChange={(v) => setTrain({ seed: Math.round(v ?? 42) })} /></Field>
-                <Field label={t("train.maxSteps")}><NumberInput value={train.max_steps} onChange={(v) => setTrain({ max_steps: Math.round(v ?? -1) })} /></Field>
-                {draft.method !== "full" && (
-                  <>
-                    <Field label={t("train.loraAlpha")}>
-                      <NumberInput value={draft.lora.alpha} min={1} onChange={(v) => edit((d) => ({ ...d, lora: { ...d.lora, alpha: Math.round(v ?? 32) } }))} />
-                    </Field>
-                    <Field label={t("train.loraDropout")}>
-                      <NumberInput value={draft.lora.dropout} step={0.01} min={0} max={0.5} onChange={(v) => edit((d) => ({ ...d, lora: { ...d.lora, dropout: v ?? 0 } }))} />
-                    </Field>
-                    <Field label={t("train.targets")}>
-                      <input className="input mono" value={draft.lora.target_modules} onChange={(e) => edit((d) => ({ ...d, lora: { ...d.lora, target_modules: e.target.value } }))} />
-                    </Field>
-                  </>
-                )}
-                <div style={{ gridColumn: "1 / -1" }}>
-                  <Toggle checked={train.gradient_checkpointing} onChange={(v) => setTrain({ gradient_checkpointing: v })}>{t("train.gc")}</Toggle>
-                </div>
-              </div>
-            )}
-          </div>
-        </Panel>
+        <div className="stack loose">
+          {advanced ? <AdvancedSettings preset={preset} onPreset={choosePreset} /> : <SimpleSettings preset={preset} onPreset={choosePreset} />}
+        </div>
 
-        <div className="stack">
+        <div className="stack sticky-side">
           <Panel title={t("train.memory")} hint={memory ? t("train.memoryOf", { gb: f.gb(memory, 0) }) : undefined}>
             {!estimate ? <span className="small muted">{t("train.fitUnknown")}</span> : (
               <div className="stack">
@@ -147,39 +74,304 @@ export function TrainStep() {
                 </div>
                 {memory && <Meter value={estimate.total / memory} tone={status === "ok" ? "ok" : status === "tight" ? "warn" : "danger"} />}
                 {status === "no" && <Notice tone="danger">{t("train.fitNo")}</Notice>}
-                <div className="leaders small">
-                  <div className="leader"><span className="k">pesos</span><span className="dots" /><span className="v">{f.gb(estimate.weights)}</span></div>
-                  <div className="leader"><span className="k">gradientes + optimizador</span><span className="dots" /><span className="v">{f.gb(estimate.optimizer)}</span></div>
-                  <div className="leader"><span className="k">activaciones</span><span className="dots" /><span className="v">{f.gb(estimate.activations)}</span></div>
-                </div>
+                {advanced && (
+                  <div className="leaders small">
+                    <Leader k="pesos" v={f.gb(estimate.weights)} />
+                    <Leader k="gradientes + optimizador" v={f.gb(estimate.optimizer)} />
+                    <Leader k="activaciones" v={f.gb(estimate.activations)} />
+                  </div>
+                )}
               </div>
             )}
           </Panel>
-
-          <Panel title={t("train.output")}>
-            <div className="stack">
-              <Field label={t("train.name")}>
-                <input className="input" value={draft.name} onChange={(e) => edit((d) => ({ ...d, name: e.target.value }))} placeholder="mi-ajuste" />
-              </Field>
-              {draft.method !== "full" && (
-                <Toggle checked={draft.output.merge} onChange={(v) => edit((d) => ({ ...d, output: { ...d.output, merge: v } }))}>{t("train.merge")}</Toggle>
-              )}
-              <Toggle checked={!!draft.output.push_to_hub} onChange={(v) => edit((d) => ({ ...d, output: { ...d.output,
-                push_to_hub: v ? { repo: d.output.push_to_hub?.repo ?? "", private: true } : null } }))}>{t("train.push")}</Toggle>
-              {draft.output.push_to_hub && (
-                <div className="grid" style={{ gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "end" }}>
-                  <Field label={t("train.repo")}>
-                    <input className="input mono" value={draft.output.push_to_hub.repo} placeholder="usuario/mi-modelo"
-                      onChange={(e) => edit((d) => ({ ...d, output: { ...d.output, push_to_hub: { ...d.output.push_to_hub!, repo: e.target.value } } }))} />
-                  </Field>
-                  <Toggle checked={draft.output.push_to_hub.private} onChange={(v) => edit((d) => ({ ...d, output: { ...d.output,
-                    push_to_hub: { ...d.output.push_to_hub!, private: v } } }))}>{t("train.private")}</Toggle>
-                </div>
-              )}
-            </div>
-          </Panel>
+          <OutputPanel />
         </div>
       </div>
     </div>
+  );
+}
+
+/** Modo sencillo: elegir cuánto empeño poner y ver qué valores salen, sin tocar números. */
+function SimpleSettings({ preset, onPreset }: { preset: Preset; onPreset: (p: Preset) => void }) {
+  const t = useT();
+  const { draft, edit, model, setMode } = useStore();
+  const train = draft.train;
+  const changed = advancedChanges(draft, model?.params ?? null);
+  return (
+    <>
+      <Panel title={t("train.goal")}>
+        <div className="choices" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+          {PRESETS.map((p) => (
+            <button key={p} className={`choice ${preset === p ? "on" : ""}`} aria-pressed={preset === p} onClick={() => onPreset(p)}>
+              <span className="title">{t(`train.${p}` as const)}</span>
+              <span className="desc">{t(`train.${p}.d` as const)}</span>
+            </button>
+          ))}
+        </div>
+      </Panel>
+      <Panel title={t("train.summary")} actions={<button className="btn small" onClick={() => setMode("advanced")}><SlidersHorizontal size={14} />{t("mode.toAdvanced")}</button>}>
+        <div className="stack">
+          <div className="leaders">
+            <Leader k={t("train.epochs")} v={f.num(train.epochs, 1)} />
+            <Leader k={t("train.lr")} v={f.sci(train.lr)} />
+            <Leader k={t("train.batch")} v={`${train.batch_size} × ${train.grad_accum} = ${train.batch_size * train.grad_accum}`} />
+            <Leader k={t("train.maxLength")} v={train.max_length.toLocaleString()} />
+            {draft.method !== "full" && <Leader k={t("train.loraR")} v={draft.lora.r} />}
+          </div>
+          {draft.task === "sft" && (
+            <Toggle checked={train.assistant_only_loss} onChange={(v) => edit((d) => ({ ...d, train: { ...d.train, assistant_only_loss: v } }))}>{t("train.assistantOnly")}</Toggle>
+          )}
+          {changed.length > 0 && (
+            <Notice tone="info">
+              <div className="row between wrap">
+                <span className="small">{changed.length === 1 ? t("mode.changedOne") : t("mode.changed", { n: changed.length })}</span>
+                <span className="row">
+                  <button className="btn small" onClick={() => setMode("advanced")}>{t("mode.show")}</button>
+                  <button className="btn small ghost" onClick={() => edit((d) => resetAdvanced(d, model?.params ?? null))}>{t("mode.reset")}</button>
+                </span>
+              </div>
+            </Notice>
+          )}
+        </div>
+      </Panel>
+    </>
+  );
+}
+
+function Group({ title, tag, children }: { title: string; tag?: string; children: ReactNode }) {
+  return <Panel title={<span className="adv-title">{title}{tag && <span className="tag">{tag}</span>}</span>}>{children}</Panel>;
+}
+
+function Select({ value, options, onChange, labels }: { value: string; options: readonly string[]; onChange: (v: string) => void; labels?: Record<string, string> }) {
+  return (
+    <select className="select" value={value} onChange={(e) => onChange(e.target.value)}>
+      {options.map((o) => <option key={o} value={o}>{labels?.[o] ?? o}</option>)}
+    </select>
+  );
+}
+
+/** Modo avanzado: todos los ajustes, en grupos. */
+function AdvancedSettings({ preset, onPreset }: { preset: Preset; onPreset: (p: Preset) => void }) {
+  const t = useT();
+  const { draft, edit, rows } = useStore();
+  const train = draft.train;
+  const lora = draft.lora;
+  const causal = CAUSAL.includes(draft.task);
+  const setTrain = (change: Partial<TrainConfig>) => edit((d) => ({ ...d, train: { ...d.train, ...change } }));
+  const setLora = (change: Partial<LoraConfig>) => edit((d) => ({ ...d, lora: { ...d.lora, ...change } }));
+  const hasEval = !!draft.data.eval || (draft.data.eval_fraction > 0 && (rows == null || rows >= 20));
+  const positive = (v: number | null, fallback: number) => (v != null && Number.isFinite(v) ? v : fallback);
+
+  return (
+    <>
+      <Panel title={t("train.basic")} actions={
+        <Segmented value={preset} onChange={onPreset}
+          options={PRESETS.map((p) => ({ value: p, label: t(`train.${p}` as const) }))} />
+      }>
+        <div className="stack">
+          <div className="grid three">
+            <Field label={t("train.epochs")} help={t("train.epochsHelp")}>
+              <NumberInput value={train.epochs} min={0.1} step={0.5} onChange={(v) => setTrain({ epochs: positive(v, 1) })} />
+            </Field>
+            <Field label={t("train.lr")}>
+              <input className="input mono" defaultValue={train.lr} key={train.lr} onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) setTrain({ lr: v }); }} />
+            </Field>
+            <Field label={t("train.maxLength")}>
+              <select className="select" value={train.max_length} onChange={(e) => setTrain({ max_length: Number(e.target.value) })}>
+                {[64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768].map((n) => <option key={n} value={n}>{n.toLocaleString()}</option>)}
+              </select>
+            </Field>
+            <Field label={t("train.batch")}>
+              <NumberInput value={train.batch_size} min={1} onChange={(v) => setTrain({ batch_size: Math.max(1, Math.round(positive(v, 1))) })} />
+            </Field>
+            <Field label={t("train.accum")} help={t("train.effective", { n: train.batch_size * train.grad_accum })}>
+              <NumberInput value={train.grad_accum} min={1} onChange={(v) => setTrain({ grad_accum: Math.max(1, Math.round(positive(v, 1))) })} />
+            </Field>
+            <Field label={t("train.maxSteps")}>
+              <NumberInput value={train.max_steps} min={-1} onChange={(v) => setTrain({ max_steps: Math.round(positive(v, -1)) })} />
+            </Field>
+          </div>
+          {draft.task === "sft" && (
+            <Toggle checked={train.assistant_only_loss} onChange={(v) => setTrain({ assistant_only_loss: v })}>{t("train.assistantOnly")}</Toggle>
+          )}
+        </div>
+      </Panel>
+
+      <Group title={t("train.optim")}>
+        <div className="grid three">
+          <Field label={t("train.optimizer")} help={t("train.optimizerHelp")}>
+            <Select value={train.optimizer} options={OPTIMIZERS} onChange={(v) => setTrain({ optimizer: v })} />
+          </Field>
+          <Field label={t("train.scheduler")}>
+            <Select value={train.scheduler} options={SCHEDULERS} onChange={(v) => setTrain({ scheduler: v })} />
+          </Field>
+          {train.scheduler === "cosine_with_min_lr" && (
+            <Field label={t("train.minLr")}><NumberInput value={train.min_lr_ratio} step={0.05} min={0} max={1} onChange={(v) => setTrain({ min_lr_ratio: positive(v, 0.1) })} /></Field>
+          )}
+          {train.scheduler === "cosine_with_restarts" && (
+            <Field label={t("train.cycles")}><NumberInput value={train.lr_cycles} min={1} onChange={(v) => setTrain({ lr_cycles: Math.max(1, Math.round(positive(v, 2))) })} /></Field>
+          )}
+          <Field label={t("train.warmup")} help={t("train.warmupHelp")}>
+            <NumberInput value={train.warmup_ratio} step={0.01} min={0} max={0.5} onChange={(v) => setTrain({ warmup_ratio: positive(v, 0) })} />
+          </Field>
+          <Field label={t("train.wd")}>
+            <NumberInput value={train.weight_decay} step={0.01} min={0} onChange={(v) => setTrain({ weight_decay: positive(v, 0) })} />
+          </Field>
+          <Field label={t("train.clip")}>
+            <NumberInput value={train.max_grad_norm} step={0.1} min={0} onChange={(v) => setTrain({ max_grad_norm: positive(v, 1) })} />
+          </Field>
+          <Field label="Adam β1"><NumberInput value={train.adam_beta1} step={0.01} min={0} max={1} onChange={(v) => setTrain({ adam_beta1: positive(v, 0.9) })} /></Field>
+          <Field label="Adam β2"><NumberInput value={train.adam_beta2} step={0.001} min={0} max={1} onChange={(v) => setTrain({ adam_beta2: positive(v, 0.999) })} /></Field>
+          <Field label="Adam ε">
+            <input className="input mono" defaultValue={train.adam_epsilon} key={train.adam_epsilon}
+              onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) setTrain({ adam_epsilon: v }); }} />
+          </Field>
+        </div>
+      </Group>
+
+      {draft.method !== "full" && causal && (
+        <Group title={t("train.loraPanel")} tag={draft.method === "qlora" ? "QLoRA" : "LoRA"}>
+          <div className="stack">
+            <div className="grid three">
+              <Field label={t("train.loraR")}>
+                <select className="select" value={lora.r} onChange={(e) => { const r = Number(e.target.value); setLora({ r, alpha: r * 2 }); }}>
+                  {[4, 8, 16, 32, 64, 128, 256].map((n) => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </Field>
+              <Field label={t("train.loraAlpha")}><NumberInput value={lora.alpha} min={1} onChange={(v) => setLora({ alpha: Math.max(1, Math.round(positive(v, 32))) })} /></Field>
+              <Field label={t("train.loraDropout")}><NumberInput value={lora.dropout} step={0.01} min={0} max={0.5} onChange={(v) => setLora({ dropout: positive(v, 0) })} /></Field>
+              <Field label={t("train.targets")} help={t("train.targetsHelp")}>
+                <input className="input mono" value={lora.target_modules} onChange={(e) => setLora({ target_modules: e.target.value })} />
+              </Field>
+              <Field label={t("train.bias")}>
+                <Select value={lora.bias} options={["none", "lora_only", "all"]} onChange={(v) => setLora({ bias: v as LoraConfig["bias"] })} />
+              </Field>
+              <Field label={t("train.modulesToSave")} help={t("train.modulesToSaveHelp")}>
+                <input className="input mono" value={lora.modules_to_save} placeholder="lm_head,embed_tokens" onChange={(e) => setLora({ modules_to_save: e.target.value })} />
+              </Field>
+              {draft.method === "qlora" && (
+                <Field label={t("train.quant")}>
+                  <Select value={lora.quant_type} options={["nf4", "fp4"]} onChange={(v) => setLora({ quant_type: v as LoraConfig["quant_type"] })} />
+                </Field>
+              )}
+            </div>
+            <div className="row wrap" style={{ gap: "10px 24px" }}>
+              <Toggle checked={lora.rslora} onChange={(v) => setLora({ rslora: v })}>{t("train.rslora")}</Toggle>
+              <Toggle checked={lora.dora} onChange={(v) => setLora({ dora: v })}>{t("train.dora")}</Toggle>
+              {draft.method === "qlora" && <Toggle checked={lora.double_quant} onChange={(v) => setLora({ double_quant: v })}>{t("train.doubleQuant")}</Toggle>}
+            </div>
+          </div>
+        </Group>
+      )}
+
+      <Group title={t("train.evalSave")}>
+        <div className="stack">
+          <div className="grid three">
+            <Field label={t("train.evalSteps")} help={t("train.autoHelp")}>
+              <NumberInput value={train.eval_steps} min={1} placeholder="auto" onChange={(v) => setTrain({ eval_steps: v && v > 0 ? Math.round(v) : null })} />
+            </Field>
+            <Field label={t("train.saveSteps")} help={t("train.autoHelp")}>
+              <NumberInput value={train.save_steps} min={1} placeholder="auto" onChange={(v) => setTrain({ save_steps: v && v > 0 ? Math.round(v) : null })} />
+            </Field>
+            <Field label={t("train.keepCkpt")}>
+              <NumberInput value={train.save_total_limit} min={1} onChange={(v) => setTrain({ save_total_limit: Math.max(1, Math.round(positive(v, 2))) })} />
+            </Field>
+            <Field label={t("train.logSteps")}>
+              <NumberInput value={train.logging_steps} min={1} onChange={(v) => setTrain({ logging_steps: Math.max(1, Math.round(positive(v, 5))) })} />
+            </Field>
+            <Field label={t("train.early")} help={t("train.earlyHelp")}>
+              <NumberInput value={train.early_stopping} min={0} onChange={(v) => setTrain({ early_stopping: Math.max(0, Math.round(positive(v, 0))) })} />
+            </Field>
+          </div>
+          <Toggle checked={train.best_at_end || train.early_stopping > 0} disabled={train.early_stopping > 0} onChange={(v) => setTrain({ best_at_end: v })}>{t("train.best")}</Toggle>
+          {(train.best_at_end || train.early_stopping > 0) && !hasEval && <Notice tone="warn">{t("train.needEval")}</Notice>}
+        </div>
+      </Group>
+
+      <Group title={t("train.perf")}>
+        <div className="stack">
+          <div className="grid three">
+            <Field label={t("train.precision")}>
+              <Select value={train.precision} options={["auto", "bf16", "fp16", "fp32"]} onChange={(v) => setTrain({ precision: v as TrainConfig["precision"] })} />
+            </Field>
+            {causal && (
+              <Field label={t("train.attention")} help={t("train.attentionHelp")}>
+                <Select value={train.attention} options={["auto", "sdpa", "eager", "flash_attention_2"]} onChange={(v) => setTrain({ attention: v as TrainConfig["attention"] })} />
+              </Field>
+            )}
+            <Field label={t("train.workers")}>
+              <NumberInput value={train.workers} min={0} max={32} onChange={(v) => setTrain({ workers: Math.max(0, Math.round(positive(v, 0))) })} />
+            </Field>
+            <Field label={t("train.seed")}><NumberInput value={train.seed} onChange={(v) => setTrain({ seed: Math.round(positive(v, 42)) })} /></Field>
+          </div>
+          <div className="row wrap" style={{ gap: "10px 24px" }}>
+            <Toggle checked={train.gradient_checkpointing} onChange={(v) => setTrain({ gradient_checkpointing: v })}>{t("train.gc")}</Toggle>
+            {draft.task !== "embeddings" && <Toggle checked={train.group_by_length} onChange={(v) => setTrain({ group_by_length: v })}>{t("train.group")}</Toggle>}
+          </div>
+        </div>
+      </Group>
+
+      {(draft.task === "sft" || draft.task === "embeddings" || draft.task === "classification") && (
+        <Group title={t("train.taskPanel")} tag={t(`task.${draft.task}` as const)}>
+          <div className="grid three">
+            {draft.task === "sft" && (
+              <Field label={t("train.neftune")} help={t("train.neftuneHelp")}>
+                <NumberInput value={train.neftune} step={1} min={0} onChange={(v) => setTrain({ neftune: positive(v, 0) })} />
+              </Field>
+            )}
+            {draft.task === "embeddings" && (
+              <>
+                <Field label={t("train.embedLoss")} help={t("train.embedLossHelp")}>
+                  <Select value={train.embed_loss} options={EMBED_LOSSES} onChange={(v) => setTrain({ embed_loss: v })}
+                    labels={{ auto: "auto", mnrl: "MNRL", cached_mnrl: "MNRL con caché", symmetric_mnrl: "MNRL simétrica", cosent: "CoSENT", angle: "AnglE" }} />
+                </Field>
+                {train.embed_loss === "cached_mnrl" && (
+                  <Field label={t("train.miniBatch")}>
+                    <NumberInput value={train.mini_batch_size} min={1} onChange={(v) => setTrain({ mini_batch_size: Math.max(1, Math.round(positive(v, 32))) })} />
+                  </Field>
+                )}
+                <Field label={t("train.matryoshka")} help={t("train.matryoshkaHelp")}>
+                  <input className="input mono" value={train.matryoshka_dims} placeholder="768,512,256,128" onChange={(e) => setTrain({ matryoshka_dims: e.target.value })} />
+                </Field>
+              </>
+            )}
+            {draft.task === "classification" && (
+              <Field label={t("train.smoothing")}>
+                <NumberInput value={train.label_smoothing} step={0.05} min={0} max={0.5} onChange={(v) => setTrain({ label_smoothing: positive(v, 0) })} />
+              </Field>
+            )}
+          </div>
+        </Group>
+      )}
+    </>
+  );
+}
+
+function OutputPanel() {
+  const t = useT();
+  const { draft, edit } = useStore();
+  return (
+    <Panel title={t("train.output")}>
+      <div className="stack">
+        <Field label={t("train.name")}>
+          <input className="input" value={draft.name} onChange={(e) => edit((d) => ({ ...d, name: e.target.value }))} placeholder="mi-ajuste" />
+        </Field>
+        {draft.method !== "full" && (
+          <Toggle checked={draft.output.merge} onChange={(v) => edit((d) => ({ ...d, output: { ...d.output, merge: v } }))}>{t("train.merge")}</Toggle>
+        )}
+        <Toggle checked={!!draft.output.push_to_hub} onChange={(v) => edit((d) => ({ ...d, output: { ...d.output,
+          push_to_hub: v ? { repo: d.output.push_to_hub?.repo ?? "", private: true } : null } }))}>{t("train.push")}</Toggle>
+        {draft.output.push_to_hub && (
+          <div className="grid" style={{ gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "end" }}>
+            <Field label={t("train.repo")}>
+              <input className="input mono" value={draft.output.push_to_hub.repo} placeholder="usuario/mi-modelo"
+                onChange={(e) => edit((d) => ({ ...d, output: { ...d.output, push_to_hub: { ...d.output.push_to_hub!, repo: e.target.value } } }))} />
+            </Field>
+            <Toggle checked={draft.output.push_to_hub.private} onChange={(v) => edit((d) => ({ ...d, output: { ...d.output,
+              push_to_hub: { ...d.output.push_to_hub!, private: v } } }))}>{t("train.private")}</Toggle>
+          </div>
+        )}
+      </div>
+    </Panel>
   );
 }

@@ -17,7 +17,8 @@ interface Preview {
 
 export function DataStep() {
   const t = useT();
-  const { draft, edit, setRows } = useStore();
+  const { draft, edit, setRows, mode } = useStore();
+  const advanced = mode === "advanced";
   const data = draft.data;
   const [preview, setPreview] = useState<Preview | null>(null);
   const [loading, setLoading] = useState(false);
@@ -49,7 +50,7 @@ export function DataStep() {
     try {
       const p = await api.hfDatasetPreview(hubId.trim(), data.config || null, data.split || null);
       setPreview({ columns: p.columns, rows: p.rows, total: null });
-      setData({ source: "hub", train: hubId.trim(), config: p.config === "default" ? "" : p.config, split: p.split });
+      setData({ source: "hub", train: hubId.trim(), config: p.config === "default" ? "" : p.config, split: p.split, eval: data.eval ? hubId.trim() : "" });
       setRows(null);
       autoMap(p.columns, p.rows[0]);
     } catch (e) {
@@ -90,7 +91,7 @@ export function DataStep() {
     <div className="stack loose">
       <Panel title={t("data.source")}>
         <div className="stack">
-          <Segmented value={data.source} onChange={(source) => { setData({ source, train: "" }); setPreview(null); }}
+          <Segmented value={data.source} onChange={(source) => { setData({ source, train: "", eval: "" }); setPreview(null); }}
             options={[{ value: "local", label: t("data.local") }, { value: "hub", label: t("data.hub") }]} />
           {data.source === "local" ? (
             <div className="row wrap">
@@ -130,13 +131,15 @@ export function DataStep() {
             <div className="row wrap">
               <span className="label">{t("data.detected")}</span>
               {detected ? <Badge tone="ok">{data.format}</Badge> : <Badge tone="warn">{t("data.unknown")}</Badge>}
-              <select className="select" style={{ width: 220 }} value={formats.includes(data.format) ? data.format : ""}
-                onChange={(e) => setData({ format: e.target.value, columns: {} })}>
-                <option value="" disabled>—</option>
-                {formats.map((format) => <option key={format} value={format}>{format}</option>)}
-              </select>
+              {(advanced || !detected) && (
+                <select className="select" style={{ width: 220 }} value={formats.includes(data.format) ? data.format : ""}
+                  onChange={(e) => setData({ format: e.target.value, columns: {} })} aria-label={t("data.format")}>
+                  <option value="" disabled>—</option>
+                  {formats.map((format) => <option key={format} value={format}>{format}</option>)}
+                </select>
+              )}
             </div>
-            {fields.length > 0 && (
+            {fields.length > 0 && (advanced || !detected) && (
               <div className="stack tight">
                 <span className="label">{t("data.mapping")}</span>
                 <div className="grid four">
@@ -164,23 +167,66 @@ export function DataStep() {
       )}
 
       <div className="grid two">
-        <Panel title={t("data.eval")} hint={t("data.evalHelp")}>
-          <div className="stack">
-            <Field label={t("data.evalFraction")}>
-              <div className="range">
-                <input type="range" min={0} max={0.2} step={0.01} value={data.eval_fraction} onChange={(e) => setData({ eval_fraction: Number(e.target.value) })} />
-                <span className="val">{Math.round(data.eval_fraction * 100)} %</span>
-              </div>
-            </Field>
-            <Field label={t("data.maxRows")} help={t("data.maxRowsHelp")}>
-              <NumberInput value={data.max_rows} min={1} onChange={(v) => setData({ max_rows: v && v > 0 ? Math.round(v) : null })} />
-            </Field>
-          </div>
-        </Panel>
+        {advanced ? <EvalPanel /> : (
+          <Panel title={t("data.eval")} hint={t("data.evalHelp")}>
+            <span className="small">{t("data.simpleEval", { p: Math.round(data.eval_fraction * 100) })}</span>
+          </Panel>
+        )}
         <Panel title={t("data.expect")}>
           <pre className="console" style={{ margin: 0 }}>{EXAMPLE[draft.task]}</pre>
         </Panel>
       </div>
     </div>
+  );
+}
+
+/** Modo avanzado: cómo evaluar (una parte apartada, un fichero o un split aparte), tope de filas y mensaje de sistema. */
+function EvalPanel() {
+  const t = useT();
+  const { draft, edit } = useStore();
+  const data = draft.data;
+  const setData = (change: Partial<typeof data>) => edit((d) => ({ ...d, data: { ...d.data, ...change } }));
+  const hub = data.source === "hub";
+  const how = data.eval ? "separate" : "holdout";
+  const pickEval = async () => {
+    const path = await pickFile(false);
+    if (path) setData({ eval: path });
+  };
+  return (
+    <Panel title={t("data.eval")} hint={t("data.evalHelp")}>
+      <div className="stack">
+        <Field label={t("data.evalMode")}>
+          <Segmented value={how} onChange={(v) => setData(v === "holdout" ? { eval: "" } : { eval: hub ? data.train : "", eval_split: data.eval_split || "validation" })}
+            options={[{ value: "holdout", label: t("data.evalHoldout") }, { value: "separate", label: hub ? t("data.evalSplit") : t("data.evalFile") }]} />
+        </Field>
+        {how === "holdout" && (
+          <Field label={t("data.evalFraction")}>
+            <div className="range">
+              <input type="range" min={0} max={0.3} step={0.01} value={data.eval_fraction} onChange={(e) => setData({ eval_fraction: Number(e.target.value) })} />
+              <span className="val">{Math.round(data.eval_fraction * 100)} %</span>
+            </div>
+          </Field>
+        )}
+        {how === "separate" && !hub && (
+          <div className="row">
+            <button className="btn" onClick={pickEval}><FileUp size={15} />{t("data.evalPick")}</button>
+            <span className="mono small grow" title={data.eval}>{data.eval ? f.basename(data.eval) : "—"}</span>
+          </div>
+        )}
+        {how === "separate" && hub && (
+          <Field label={t("data.evalSplitName")}>
+            <input className="input mono" value={data.eval_split} onChange={(e) => setData({ eval_split: e.target.value, eval: data.train })} />
+          </Field>
+        )}
+        <Field label={t("data.maxRows")} help={t("data.maxRowsHelp")}>
+          <NumberInput value={data.max_rows} min={1} onChange={(v) => setData({ max_rows: v && v > 0 ? Math.round(v) : null })} />
+        </Field>
+        {draft.task === "sft" && (
+          <Field label={t("data.system")} help={t("data.systemHelp")}>
+            <textarea className="input" rows={3} value={data.system_prompt} onChange={(e) => setData({ system_prompt: e.target.value })} />
+          </Field>
+        )}
+      </div>
+    </Panel>
   );
 }
