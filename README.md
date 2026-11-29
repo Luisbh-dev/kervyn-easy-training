@@ -35,9 +35,9 @@ del Hub.
    unirlo con el modelo base, publicarlo en Hugging Face (privado por defecto) y **probarlo** comparando la respuesta
    antes y después.
 
-| Inicio | Ejecución en vivo (modo carbón) |
+| Inicio | Ejecución en vivo (modo oscuro) |
 |---|---|
-| <img src="docs/capturas/inicio.png" alt="Inicio: tu máquina y los modelos de Kervyn"> | <img src="docs/capturas/ejecucion-carbon.png" alt="Ejecución en vivo"> |
+| <img src="docs/capturas/inicio.png" alt="Inicio: tu máquina y los modelos de Kervyn"> | <img src="docs/capturas/ejecucion-oscuro.png" alt="Ejecución en vivo"> |
 
 ## Seguridad y dinero
 
@@ -53,7 +53,7 @@ del Hub.
 | Pieza | Tecnología | Por qué |
 |---|---|---|
 | Aplicación | [Tauri 2](https://tauri.app) (Rust) | Instalador de ~10 MB, nativo en Windows/macOS/Linux, seguro |
-| Interfaz | React + TypeScript + Vite | Rápida de desarrollar; con la marca de Kervyn (papel y tinta, modo carbón) |
+| Interfaz | React + TypeScript + Vite | Con la identidad de kervyn.ai: Archivo y JetBrains Mono, verde Kervyn, zona oscura con acento menta, modo oscuro |
 | Motor de entrenamiento | Python: transformers, PEFT, sentence-transformers, bitsandbytes | Lo estándar del ecosistema de Hugging Face |
 | Entornos de Python | [uv](https://github.com/astral-sh/uv) (`--torch-backend=auto`) | Elige solo la PyTorch de cada GPU (CUDA, ROCm, CPU, Apple) |
 | Remoto y nube | `ssh`/`scp` del sistema, APIs de RunPod y Vast.ai | Una máquina alquilada es un servidor SSH de usar y tirar |

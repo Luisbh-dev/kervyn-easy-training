@@ -41,10 +41,10 @@ export function App() {
   return (
     <div className="app">
       <aside className="sidebar">
-        <div className="brand">
-          <Logo size={32} />
+        <div className="wordmark" aria-label="Kervyn Easy Training">
+          <Logo size={28} />
           <div>
-            <div className="name">Kervyn</div>
+            <div className="name">KERVYN</div>
             <div className="sub">{t("brand.sub")}</div>
           </div>
         </div>

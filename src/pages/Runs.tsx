@@ -48,8 +48,8 @@ export function Runs() {
               <tbody>
                 {jobs.map((job) => (
                   <tr key={job.id} onClick={() => openRun(job.id)} style={{ cursor: "pointer" }}>
-                    <td style={{ fontFamily: "var(--kv-font-sans)", fontWeight: 600 }}>{job.name}</td>
-                    <td style={{ fontFamily: "var(--kv-font-sans)" }}>{t(`task.${job.task}` as const)}</td>
+                    <td style={{ fontFamily: "var(--body)", fontWeight: 650 }}>{job.name}</td>
+                    <td style={{ fontFamily: "var(--body)" }}>{t(`task.${job.task}` as const)}</td>
                     <td>{job.model}</td>
                     <td>{whereLabel(job)}</td>
                     <td className="num">{f.num(job.summary?.final_loss as number | undefined, 4)}</td>

@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 export interface Series {
   name: string;
-  color: string; // var(--kv-chart-1)…
+  color: string; // var(--chart-1)…
   points: { x: number; y: number }[];
   /** marca cada punto (series escasas, como la evaluación) */
   dots?: boolean;
@@ -120,17 +120,17 @@ export function LineChart({ series, height = 200, xLabel, format = (v) => v.toPr
               <path className="series" stroke={s.color} d={s.points.map((p, i) => `${i ? "L" : "M"}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join("")} />
             )}
             {(s.dots || s.points.length === 1) && s.points.map((p) => (
-              <circle key={p.x} cx={sx(p.x)} cy={sy(p.y)} r={4} fill={s.color} stroke="var(--kv-ticket)" strokeWidth={2} />
+              <circle key={p.x} cx={sx(p.x)} cy={sy(p.y)} r={4} fill={s.color} stroke="var(--paper)" strokeWidth={2} />
             ))}
             {!s.dots && s.points.length > 1 && (() => {
               const last = s.points[s.points.length - 1];
-              return <circle cx={sx(last.x)} cy={sy(last.y)} r={4} fill={s.color} stroke="var(--kv-ticket)" strokeWidth={2} />;
+              return <circle cx={sx(last.x)} cy={sy(last.y)} r={4} fill={s.color} stroke="var(--paper)" strokeWidth={2} />;
             })()}
           </g>
         ))}
         {hover != null && <line className="cross" x1={sx(hover)} x2={sx(hover)} y1={PAD.top} y2={PAD.top + innerH} />}
         {hover != null && readout.map(({ s, p }) => p && (
-          <circle key={s.name} cx={sx(p.x)} cy={sy(p.y)} r={4} fill={s.color} stroke="var(--kv-ticket)" strokeWidth={2} />
+          <circle key={s.name} cx={sx(p.x)} cy={sy(p.y)} r={4} fill={s.color} stroke="var(--paper)" strokeWidth={2} />
         ))}
       </svg>
       {hover != null && (

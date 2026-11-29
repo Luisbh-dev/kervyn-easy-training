@@ -78,7 +78,7 @@ export function RunDetail() {
             <span className="mono small">{view.step != null ? `${view.step.toLocaleString()} / ${view.total?.toLocaleString() ?? "?"}` : ""}</span>
           </div>
           <Meter value={view.total ? (view.step ?? 0) / view.total : meta.status === "done" ? 1 : 0} tone={meta.status === "done" ? "ok" : meta.status === "error" ? "danger" : ""} />
-          <div className="grid four">
+          <div className="figs">
             <Stat label={t("run.loss")} value={f.num(view.loss, 4)} detail={view.evalLoss != null ? `${t("run.evalLoss")}: ${f.num(view.evalLoss, 4)}` : undefined} />
             <Stat label={t("run.eta")} value={busyStatus ? f.duration(view.eta) : "—"} detail={view.speed ? `${f.num(view.speed, 1)} ${t("run.speed").toLowerCase()}` : undefined} />
             <Stat label={t("run.gpuMem")} value={view.gpuMem != null ? f.gb(view.gpuMem) : "—"} detail={view.model ? `${f.params(view.model.trainable_params as number)} / ${f.params(view.model.params as number)}` : undefined} />
@@ -91,14 +91,14 @@ export function RunDetail() {
         <Panel title={t("run.loss")}>
           {view.losses.length === 0 ? <div className="empty small">{busyStatus ? t("run.waiting") : "—"}</div> : (
             <LineChart ariaLabel={t("run.loss")} xLabel={t("run.step")} xMax={view.total ?? undefined} format={(v) => f.num(v, 3)}
-              series={[{ name: t("run.train"), color: "var(--kv-chart-1)", points: view.losses },
-                ...(view.evals.length ? [{ name: t("run.evalLoss"), color: "var(--kv-chart-2)", points: view.evals, dots: true }] : [])]} />
+              series={[{ name: t("run.train"), color: "var(--chart-1)", points: view.losses },
+                ...(view.evals.length ? [{ name: t("run.evalLoss"), color: "var(--chart-2)", points: view.evals, dots: true }] : [])]} />
           )}
         </Panel>
         <Panel title={t("run.lr")}>
           {view.lrs.length === 0 ? <div className="empty small">—</div> : (
             <LineChart ariaLabel={t("run.lr")} xLabel={t("run.step")} xMax={view.total ?? undefined} format={(v) => f.sci(v)}
-              series={[{ name: t("run.lr"), color: "var(--kv-chart-1)", points: view.lrs }]} />
+              series={[{ name: t("run.lr"), color: "var(--chart-1)", points: view.lrs }]} />
           )}
         </Panel>
       </div>
