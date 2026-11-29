@@ -8,6 +8,7 @@ import * as f from "../lib/format";
 import type { JobMeta, ModelSummary } from "../lib/types";
 import { Badge, Empty, Leader, Notice, Panel, Spinner } from "../components/ui";
 import { StatusBadge } from "./Runs";
+import chipLayers from "../assets/kervyn-mark-capas-on-dark.svg";
 
 export function Home() {
   const t = useT();
@@ -73,6 +74,8 @@ export function Home() {
       )}
 
       <section className="hero">
+        {/* chip con la K en capas: el logo para tamaños grandes (guía de marca de kervyn-website) */}
+        <img className="art" src={chipLayers} alt="" aria-hidden="true" />
         <span className="eyebrow">{t("home.eyebrow")}</span>
         <h1>{t("home.title")}</h1>
         <p className="lead">{t("home.lead")}</p>

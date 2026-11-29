@@ -1,4 +1,9 @@
-<p align="center"><img src="assets/kervyn-mark.svg" width="72" alt="Kervyn"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/kervyn-logo-on-dark.png">
+    <img src="assets/brand/kervyn-logo-on-light.png" width="360" alt="Kervyn">
+  </picture>
+</p>
 
 <h1 align="center">Kervyn Easy Training</h1>
 

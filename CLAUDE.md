@@ -11,7 +11,9 @@ comentarios en español; la interfaz tiene inglés (`src/lib/i18n.ts`).
   `lib/i18n.ts`, valores de partida y estimación de memoria en `lib/presets.ts`. Estilos con los tokens de marca de
   kervyn.ai (`styles/tokens.css`, los mismos de `assets/css/styles.css` de la web: Archivo ancha en titulares, JetBrains
   Mono en etiquetas, verde `#0B6B4D`/menta `#4CC594`, azul de datos, morado de embed, zona oscura); ningún color fuera de
-  ese fichero. El logo es el chip de la web (`components/ui.tsx`, `assets/kervyn-mark.svg`).
+  ese fichero. Logos oficiales en `assets/brand/` (copiados de `kervyn-website/marketing/brand`, cuya guía manda): chip macizo por debajo
+  de ~48 px (`components/ui.tsx`, favicon `public/kervyn-mark.svg` = el de la web), chip en capas en grande (cabecera de
+  inicio), avatar para el icono de la aplicación, logo con nombre en el README.
 - `src-tauri/src/`: núcleo en Rust. `system.rs` (hardware y GPU), `secrets.rs` (llavero del sistema), `hf.rs` (Hub),
   `files.rs` (vista previa de ficheros), `engine.rs` (entorno de Python con uv), `jobs.rs` (trabajos y eventos),
   `remote.rs` (SSH/scp), `cloud.rs` (RunPod y Vast.ai, borrado y tope de gasto), `lib.rs` (órdenes para la interfaz).

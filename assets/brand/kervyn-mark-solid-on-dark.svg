@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="56 96 400 320" width="320" height="320">
+  <title>Kervyn</title>
+  <!-- Kervyn · chip macizo. Un chip con la K calada en el silicio: IA que cabe en tu CPU.
+       El degradado va del verde de kervyn-dev al azul de kervyn-data. Versión para tamaños pequeños. -->
+  <defs>
+    <linearGradient id="ksg" x1="0" y1="112.00" x2="0" y2="400.00" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4CC594"/><stop offset="1" stop-color="#8DA9FF"/></linearGradient>
+    <mask id="ksk" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="#fff"/>
+      <rect x="176.98" y="169.60" width="36.65" height="172.80" fill="#000"/>
+      <polygon points="294.80,169.60 341.93,169.60 272.55,256.00 341.93,342.40 294.80,342.40 225.42,256.00" fill="#000"/>
+      <circle cx="146.56" cy="146.56" r="8.64" fill="#000"/>
+    </mask>
+  </defs>
+  <g fill="url(#ksg)">
+    <rect x="65.92" y="166.00" width="46.08" height="24.48" rx="7.34"/>
+    <rect x="400.00" y="166.00" width="46.08" height="24.48" rx="7.34"/>
+    <rect x="65.92" y="243.76" width="46.08" height="24.48" rx="7.34"/>
+    <rect x="400.00" y="243.76" width="46.08" height="24.48" rx="7.34"/>
+    <rect x="65.92" y="321.52" width="46.08" height="24.48" rx="7.34"/>
+    <rect x="400.00" y="321.52" width="46.08" height="24.48" rx="7.34"/>
+  </g>
+  <rect x="112.00" y="112.00" width="288.00" height="288.00" rx="28.80" fill="url(#ksg)" mask="url(#ksk)"/>
+</svg>
