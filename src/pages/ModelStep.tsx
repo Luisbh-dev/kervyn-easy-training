@@ -6,7 +6,7 @@ import { useStore } from "../lib/store";
 import { defaultTrain, methodsFor, recommendMethod, TASKS } from "../lib/presets";
 import * as f from "../lib/format";
 import type { ModelSummary, Task } from "../lib/types";
-import { Badge, Leader, Notice, Panel, Spinner, Toggle } from "../components/ui";
+import { Badge, Field, Leader, Notice, Panel, Spinner, Toggle } from "../components/ui";
 
 const TASK_ICON = { sft: MessagesSquare, cpt: BookOpen, embeddings: Search, reranker: ListChecks, classification: Layers };
 // el color de familia de kervyn.ai: verde = generar texto (dev), morado = búsqueda (embed), azul = datos
@@ -14,7 +14,8 @@ const FAMILY = { sft: "dev", cpt: "dev", embeddings: "embed", reranker: "embed",
 
 export function ModelStep() {
   const t = useT();
-  const { draft, edit, model, setModel, system } = useStore();
+  const { draft, edit, model, setModel, system, mode } = useStore();
+  const advanced = mode === "advanced";
   const [query, setQuery] = useState("");
   const [kervyn, setKervyn] = useState<ModelSummary[] | null>(null);
   const [results, setResults] = useState<ModelSummary[] | null>(null);
@@ -126,10 +127,18 @@ export function ModelStep() {
               )}
               {model.gated && <Notice tone="warn"><strong>{t("model.gated")}.</strong> {t("model.gatedHelp")}</Notice>}
               {draft.task === "sft" && !model.has_chat_template && <Notice>{t("model.noChat")}</Notice>}
-              <Toggle checked={draft.model.trust_remote_code} onChange={(v) => edit((d) => ({ ...d, model: { ...d.model, trust_remote_code: v } }))}>
-                <span className="row"><Code2 size={14} />{t("model.trust")}</span>
-              </Toggle>
+              {(advanced || draft.model.trust_remote_code) && (
+                <Toggle checked={draft.model.trust_remote_code} onChange={(v) => edit((d) => ({ ...d, model: { ...d.model, trust_remote_code: v } }))}>
+                  <span className="row"><Code2 size={14} />{t("model.trust")}</span>
+                </Toggle>
+              )}
               {draft.model.trust_remote_code && <Notice tone="warn"><span className="row"><ShieldAlert size={14} />{t("model.trustHelp")}</span></Notice>}
+              {advanced && (
+                <Field label={t("model.revision")} help={t("model.revisionHelp")}>
+                  <input className="input mono" value={draft.model.revision ?? ""} placeholder="main"
+                    onChange={(e) => edit((d) => ({ ...d, model: { ...d.model, revision: e.target.value.trim() || null } }))} />
+                </Field>
+              )}
               <button className="btn small" onClick={() => openExternal(`https://huggingface.co/${model.id}`)}>
                 <ExternalLink size={14} />{t("model.open")}
               </button>

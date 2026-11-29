@@ -69,7 +69,7 @@ export interface FilePreview {
 
 export type Target =
   | { kind: "local" }
-  | { kind: "ssh"; host: string; port: number; user: string; key: string | null; memory_gb?: number | null }
+  | { kind: "ssh"; host: string; port: number; user: string; key: string | null; memory_gb?: number | null; env_id?: string | null; name?: string | null }
   | { kind: "runpod"; gpu: string; cloud: "SECURE" | "COMMUNITY"; data_centers: string[]; disk_gb: number; budget_usd: number; keep: boolean; image: string | null;
       price_hour: number | null; memory_gb?: number | null }
   | { kind: "vast"; offer_id: number; gpu: string; price_hour: number; disk_gb: number; budget_usd: number; keep: boolean; image: string | null;
@@ -151,6 +151,38 @@ export interface TrainConfig {
   max_steps: number;
   eval_steps: number | null;
   save_steps: number | null;
+  // modo avanzado (el motor los lee con valores por defecto si faltan)
+  optimizer: string;
+  adam_beta1: number;
+  adam_beta2: number;
+  adam_epsilon: number;
+  max_grad_norm: number;
+  min_lr_ratio: number;
+  lr_cycles: number;
+  save_total_limit: number;
+  early_stopping: number;
+  best_at_end: boolean;
+  neftune: number;
+  label_smoothing: number;
+  group_by_length: boolean;
+  workers: number;
+  attention: "auto" | "sdpa" | "eager" | "flash_attention_2";
+  embed_loss: string;
+  mini_batch_size: number;
+  matryoshka_dims: string;
+}
+
+export interface LoraConfig {
+  r: number;
+  alpha: number;
+  dropout: number;
+  target_modules: string;
+  rslora: boolean;
+  dora: boolean;
+  bias: "none" | "lora_only" | "all";
+  modules_to_save: string;
+  quant_type: "nf4" | "fp4";
+  double_quant: boolean;
 }
 
 export interface DataSpec {
@@ -163,6 +195,8 @@ export interface DataSpec {
   format: string;
   columns: Record<string, string>;
   max_rows: number | null;
+  eval_split: string;
+  system_prompt: string;
 }
 
 export interface Draft {
@@ -170,11 +204,27 @@ export interface Draft {
   task: Task;
   model: { id: string; revision: string | null; trust_remote_code: boolean };
   method: Method;
-  lora: { r: number; alpha: number; dropout: number; target_modules: string };
+  lora: LoraConfig;
   train: TrainConfig;
   data: DataSpec;
   output: { merge: boolean; push_to_hub: { repo: string; private: boolean } | null };
   target: Target;
 }
 
-export type Page = "home" | "new" | "runs" | "run" | "settings";
+export type Page = "home" | "new" | "runs" | "run" | "envs" | "settings";
+
+export type Mode = "simple" | "advanced";
+
+/** Servidor con GPU guardado en «Entornos» (lo guarda el núcleo en environments.json; la clave privada nunca, solo su ruta). */
+export interface SshEnv {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  key: string | null;
+  notes: string | null;
+  probe: RemoteInfo | null;
+  checked: string | null;
+  created: string | null;
+}

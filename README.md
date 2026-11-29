@@ -12,7 +12,7 @@
 
 ---
 
-<p align="center"><img src="docs/capturas/entrenamiento.png" width="860" alt="Paso de entrenamiento con la estimación de memoria de GPU"></p>
+<p align="center"><img src="docs/capturas/entrenamiento.png" width="860" alt="Paso de entrenamiento en modo sencillo, con la estimación de memoria de GPU"></p>
 
 ## Qué es
 
@@ -26,8 +26,15 @@ del Hub.
 2. **Datos.** Un fichero tuyo (JSONL, JSON, CSV, TSV, Parquet, TXT, Markdown o una carpeta de textos) o un conjunto de
    Hugging Face. El formato se detecta solo (conversaciones, pregunta y respuesta, Alpaca, texto, pares, tripletes,
    etiquetas) y puedes indicar a mano qué columna es cada cosa. Vista previa y parte de evaluación.
-3. **Entrenamiento.** LoRA, QLoRA (4 bits) o completo, con puntos de partida (prueba rápida, equilibrado, calidad),
-   lo esencial a la vista y lo avanzado plegado. **Estimación de memoria de GPU** con aviso de si cabe.
+3. **Entrenamiento.** LoRA, QLoRA (4 bits) o completo, con el método recomendado para tu GPU y **estimación de memoria de
+   GPU** con aviso de si cabe. En **modo sencillo** solo eliges cuánto empeño poner (prueba rápida, equilibrado o
+   calidad) y la aplicación pone los valores. En **modo avanzado** tienes todo: optimizador (AdamW, de 8 bits, Adafactor,
+   Lion…), programación de la tasa (con tasa mínima, reinicios…), calentamiento, recorte del gradiente, betas de Adam,
+   LoRA a fondo (rango, alfa, capas, rsLoRA, DoRA, capas enteras, cuantización de 4 bits), evaluar y guardar cada
+   tantos pasos, **parada temprana** y quedarse con el mejor punto, precisión, atención (sdpa, FlashAttention 2),
+   agrupar por longitud, semilla, ruido NEFTune para chat, pérdidas de embeddings (MNRL, con caché, CoSENT, AnglE) con
+   **Matryoshka**, suavizado de etiquetas… y en los datos, un fichero o split de evaluación aparte y un mensaje de
+   sistema. La configuración se puede copiar y cargar en JSON.
 4. **Dónde.**
    - **Esta máquina:** detecta tu GPU (NVIDIA, AMD con ROCm o Apple Silicon) e instala por ti Python, la PyTorch que
      corresponde a tu GPU y las bibliotecas, en una carpeta propia de la aplicación.
@@ -35,6 +42,9 @@ del Hub.
      y la aplicación se vuelve a enganchar.
    - **RunPod o Vast.ai:** precios y disponibilidad en directo (filtrados por región), se alquila la máquina, se entrena
      y **se borra sola al terminar**, con **tope de gasto** por trabajo.
+   - **Entornos:** una sección para tener a mano dónde puedes entrenar: tu máquina, tus servidores por SSH (se
+     guardan, se prueban y muestran sus GPU), RunPod y Vast.ai (saldo y precios). Eliges uno como predeterminado y los
+     ajustes nuevos empiezan ahí.
 5. **Seguimiento.** Pérdida de entrenamiento y de evaluación, tasa de aprendizaje, velocidad, memoria de GPU, tiempo
    restante y gasto, en directo. Parar guardando lo hecho o cortar. Al acabar: el adaptador o el modelo en tu equipo,
    unirlo con el modelo base, publicarlo en Hugging Face (privado por defecto) y **probarlo** comparando la respuesta
@@ -43,6 +53,10 @@ del Hub.
 | Inicio | Ejecución en vivo (modo oscuro) |
 |---|---|
 | <img src="docs/capturas/inicio.png" alt="Inicio: tu máquina y los modelos de Kervyn"> | <img src="docs/capturas/ejecucion-oscuro.png" alt="Ejecución en vivo"> |
+| **Entornos** | **Dónde (modo sencillo: la GPU recomendada)** |
+| <img src="docs/capturas/entornos.png" alt="Entornos: esta máquina, servidores SSH, RunPod y Vast.ai"> | <img src="docs/capturas/donde.png" alt="Elegir dónde entrenar"> |
+| **Entrenamiento en modo avanzado** | |
+| <img src="docs/capturas/entrenamiento-avanzado.png" alt="Todos los ajustes del modo avanzado"> | |
 
 ## Seguridad y dinero
 
@@ -65,7 +79,7 @@ del Hub.
 
 ```
 src/             interfaz (React)
-src-tauri/       núcleo (Rust): hardware, llavero, Hugging Face, trabajos, SSH, RunPod, Vast.ai
+src-tauri/       núcleo (Rust): hardware, llavero, Hugging Face, trabajos, entornos, SSH, RunPod, Vast.ai
 engine/          motor (Python): python -m ket detect | inspect | train | merge | generate
   bootstrap.sh   arranque de un trabajo en un servidor Linux (instala uv y el entorno, entrena)
 ```
@@ -114,10 +128,18 @@ Apache-2.0.
 writing code — Kervyn's models first, any Hub model welcome.
 
 - **Tasks:** chat/instruction tuning, continued pre-training on raw text, embeddings, rerankers and text classification.
-- **Methods:** LoRA, QLoRA (4-bit) and full fine-tuning, with presets and a GPU-memory estimate that tells you whether it fits.
+- **Methods:** LoRA, QLoRA (4-bit) and full fine-tuning, with a recommended method and a GPU-memory estimate that tells you whether it fits.
+- **Simple and advanced modes:** simple mode only asks how much effort to spend (quick try, balanced, quality); advanced
+  mode exposes everything — optimiser, LR schedule (min-LR, restarts), warm-up, clipping, Adam betas, LoRA in depth
+  (rank, alpha, targets, rsLoRA, DoRA, modules to save, 4-bit quantisation), eval/save cadence, **early stopping** and
+  best checkpoint, precision, attention (sdpa, FlashAttention 2), length grouping, NEFTune, embedding losses (MNRL,
+  cached MNRL, CoSENT, AnglE) with **Matryoshka**, label smoothing, separate eval file/split, system prompt, and JSON
+  config copy/load.
 - **Data:** local JSONL/JSON/CSV/TSV/Parquet/TXT/Markdown or Hub datasets; format auto-detection and column mapping.
 - **Compute:** your local GPU (auto-detected; Python/PyTorch set up for you with `uv`), your own server over SSH, or
   rented GPUs on RunPod and Vast.ai — live prices, **automatic deletion when done** and a **spending cap** per run.
+- **Environments:** one place for everywhere you can train — this machine, saved SSH servers (tested, with their GPUs),
+  RunPod and Vast.ai (balance and prices) — with a default that new fine-tunes start on.
 - **Live dashboard:** training/eval loss, learning rate, throughput, GPU memory, ETA and spend; stop-and-save; merge the
   adapter, push to the Hub (private by default) and compare answers before/after.
 - Keys live in the **OS keychain**. Built with Tauri 2 (Rust), React + TypeScript and a Python engine (transformers,

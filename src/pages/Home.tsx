@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Cpu, HardDrive, MemoryStick, MonitorCog, Sparkles, Trash2, Wrench } from "lucide-react";
+import { ArrowRight, Cpu, HardDrive, MemoryStick, MonitorCog, Sparkles, Wrench } from "lucide-react";
 import { api, on } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
@@ -8,6 +8,7 @@ import * as f from "../lib/format";
 import type { JobMeta, ModelSummary } from "../lib/types";
 import { Badge, Empty, Leader, Notice, Panel, Spinner } from "../components/ui";
 import { StatusBadge } from "./Runs";
+import { LiveMachines } from "../components/LiveMachines";
 import chipLayers from "../assets/kervyn-mark-capas-on-dark.svg";
 
 export function Home() {
@@ -15,7 +16,6 @@ export function Home() {
   const { system, engine, setEngine, go, resetDraft, edit, openRun } = useStore();
   const [jobs, setJobs] = useState<JobMeta[]>([]);
   const [kervyn, setKervyn] = useState<ModelSummary[] | null>(null);
-  const [live, setLive] = useState<Awaited<ReturnType<typeof api.cloudLive>>>([]);
   const [installing, setInstalling] = useState(false);
   const [log, setLog] = useState<string[]>([]);
   const [setupError, setSetupError] = useState<string | null>(null);
@@ -24,7 +24,6 @@ export function Home() {
   useEffect(() => {
     api.jobList().then(setJobs).catch(() => setJobs([]));
     api.hfKervyn().then(setKervyn).catch(() => setKervyn([]));
-    api.cloudLive().then(setLive).catch(() => setLive([]));
     const stop = on<{ stage: string; line: string }>("engine-setup", ({ line }) => setLog((prev) => [...prev.slice(-300), line]));
     return () => { stop.then((u) => u()); };
   }, []);
@@ -55,23 +54,7 @@ export function Home() {
   const gpu = system?.gpus[0];
   return (
     <div className="page fade-in">
-      {live.length > 0 && (
-        <Notice tone="warn">
-          <div className="stack tight">
-            <strong>{t("home.live")}</strong>
-            <span className="small">{t("home.liveHelp")}</span>
-            {live.map((m) => (
-              <div className="row" key={m.id}>
-                <span className="mono small grow">{m.name} · {m.cloud?.provider} · {m.cloud?.gpu} · {f.money(m.cloud?.price_hour)}/h</span>
-                <button className="btn small" onClick={() => api.jobReattach(m.id).then(() => openRun(m.id))}>{t("home.follow")}</button>
-                <button className="btn small danger" onClick={() => api.cloudDelete(m.id).then(() => api.cloudLive().then(setLive))}>
-                  <Trash2 size={14} />{t("home.deleteMachine")}
-                </button>
-              </div>
-            ))}
-          </div>
-        </Notice>
-      )}
+      <LiveMachines />
 
       <section className="hero">
         {/* chip con la K en capas: el logo para tamaños grandes (guía de marca de kervyn-website) */}
