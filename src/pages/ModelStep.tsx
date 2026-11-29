@@ -9,6 +9,8 @@ import type { ModelSummary, Task } from "../lib/types";
 import { Badge, Leader, Notice, Panel, Spinner, Toggle } from "../components/ui";
 
 const TASK_ICON = { sft: MessagesSquare, cpt: BookOpen, embeddings: Search, reranker: ListChecks, classification: Layers };
+// el color de familia de kervyn.ai: verde = generar texto (dev), morado = búsqueda (embed), azul = datos
+const FAMILY = { sft: "dev", cpt: "dev", embeddings: "embed", reranker: "embed", classification: "data" } as const;
 
 export function ModelStep() {
   const t = useT();
@@ -66,7 +68,7 @@ export function ModelStep() {
             const Icon = TASK_ICON[task];
             return (
               <button key={task} className={`choice ${draft.task === task ? "on" : ""}`} onClick={() => chooseTask(task)} aria-pressed={draft.task === task}>
-                <span className="title"><Icon size={17} />{t(`task.${task}` as const)}</span>
+                <span className="title"><Icon size={17} />{t(`task.${task}` as const)}<i className={`dot ${FAMILY[task]}`} style={{ marginLeft: "auto" }} /></span>
                 <span className="desc">{t(`task.${task}.d` as const)}</span>
               </button>
             );
@@ -110,7 +112,7 @@ export function ModelStep() {
             <div className="stack">
               <div className="row between">
                 <strong className="mono" style={{ wordBreak: "break-all" }}>{model.id}</strong>
-                {model.kervyn && <Badge tone="ink">Kervyn</Badge>}
+                {model.kervyn && <Badge tone="ok">Kervyn</Badge>}
               </div>
               <div className="leaders">
                 <Leader k={t("model.params")} v={f.params(model.params)} />
@@ -147,7 +149,7 @@ function ModelRows({ models, selected, onPick }: { models: ModelSummary[]; selec
         <button key={m.id} className={`model-row ${selected === m.id ? "on" : ""}`} onClick={() => onPick(m.id)} aria-pressed={selected === m.id}>
           <span className="id">{m.id}</span>
           <span className="meta">
-            {m.kervyn && <Badge tone="ink">Kervyn</Badge>}
+            {m.kervyn && <Badge tone="ok">Kervyn</Badge>}
             {m.params != null && <Badge>{f.params(m.params)}</Badge>}
             {m.gated && <Badge tone="warn" title={t("model.gatedHelp")}>{t("model.gated")}</Badge>}
             <Badge>↓ {f.compact(m.downloads)}</Badge>

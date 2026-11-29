@@ -169,7 +169,7 @@ function GpuTable({ gpus, selected, need, onPick, vast }: { gpus: CloudGpu[]; se
             const key = vast ? String(g.offer_id) : g.id;
             const status = fit(need, g.memory_gb);
             return (
-              <tr key={key} onClick={() => onPick(g)} style={{ cursor: "pointer", background: key === selected ? "var(--kv-coding-wash)" : undefined }}>
+              <tr key={key} onClick={() => onPick(g)} style={{ cursor: "pointer", boxShadow: key === selected ? "inset 2px 0 0 var(--accent)" : undefined, fontWeight: key === selected ? 700 : undefined }}>
                 <td>{key === selected ? "● " : ""}{g.name}</td>
                 <td className="num">{f.num(g.memory_gb, 0)} GB</td>
                 <td className="num">{f.num(g.price_hour, 3)}</td>

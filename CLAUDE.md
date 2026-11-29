@@ -9,7 +9,9 @@ comentarios en español; la interfaz tiene inglés (`src/lib/i18n.ts`).
 - `src/`: interfaz React + TypeScript (Vite). Estado en `lib/store.ts` (zustand), puente con el núcleo en
   `lib/api.ts` (fuera de Tauri responde con datos de ejemplo: `npm run dev` enseña todas las pantallas), textos en
   `lib/i18n.ts`, valores de partida y estimación de memoria en `lib/presets.ts`. Estilos con los tokens de marca de
-  Kervyn (`styles/tokens.css`: papel y tinta, carbón en oscuro); ningún color fuera de ese fichero.
+  kervyn.ai (`styles/tokens.css`, los mismos de `assets/css/styles.css` de la web: Archivo ancha en titulares, JetBrains
+  Mono en etiquetas, verde `#0B6B4D`/menta `#4CC594`, azul de datos, morado de embed, zona oscura); ningún color fuera de
+  ese fichero. El logo es el chip de la web (`components/ui.tsx`, `assets/kervyn-mark.svg`).
 - `src-tauri/src/`: núcleo en Rust. `system.rs` (hardware y GPU), `secrets.rs` (llavero del sistema), `hf.rs` (Hub),
   `files.rs` (vista previa de ficheros), `engine.rs` (entorno de Python con uv), `jobs.rs` (trabajos y eventos),
   `remote.rs` (SSH/scp), `cloud.rs` (RunPod y Vast.ai, borrado y tope de gasto), `lib.rs` (órdenes para la interfaz).

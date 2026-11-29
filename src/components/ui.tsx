@@ -1,14 +1,30 @@
 // Piezas de la interfaz con la marca de Kervyn.
 
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, Info, Loader2, XCircle } from "lucide-react";
 
-export function Logo({ size = 30 }: { size?: number }) {
+/** El chip de kervyn.ai: patillas y la K calada, con el degradado del verde de kervyn-dev al azul de kervyn-data. */
+export function Logo({ size = 30, light = false }: { size?: number; light?: boolean }) {
+  const id = useId().replace(/:/g, "");
+  const [a, b] = light ? ["var(--accent)", "var(--data)"] : ["var(--hero-accent)", "var(--hero-data)"];
+  const pins = [8.75, 18.47, 28.19];
   return (
-    <svg viewBox="0 0 32 32" width={size} height={size} aria-hidden="true">
-      <rect width="32" height="32" rx="7" fill="var(--kv-ink)" />
-      <path d="M11 7.5V24.5V17L21.5 7.5L15.4 13L22 24.5" fill="none" stroke="var(--kv-paper)" strokeWidth={size < 20 ? 2.8 : 2.6}
-        strokeLinecap="round" strokeLinejoin="round" />
+    <svg className="logo-mark" viewBox="0 0 50 40" width={size * 1.25} height={size} aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id={`lm-${id}`} x1="0" y1="2" x2="0" y2="38" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor={a} />
+          <stop offset="1" stopColor={b} />
+        </linearGradient>
+      </defs>
+      <g fill={`url(#lm-${id})`}>
+        {pins.map((y) => (
+          <g key={y}>
+            <rect x="1.24" y={y} width="6.26" height="3.06" rx="0.92" />
+            <rect x="42.5" y={y} width="6.26" height="3.06" rx="0.92" />
+          </g>
+        ))}
+        <path fillRule="evenodd" d="M10.6 2H39.4A3.6 3.6 0 0 1 43 5.6V34.4A3.6 3.6 0 0 1 39.4 38H10.6A3.6 3.6 0 0 1 7 34.4V5.6A3.6 3.6 0 0 1 10.6 2ZM15.12 9.2H19.7V30.8H15.12ZM29.85 9.2H35.74L27.07 20L35.74 30.8H29.85L21.18 20ZM10.24 6.32A1.08 1.08 0 1 0 12.4 6.32A1.08 1.08 0 1 0 10.24 6.32Z" />
+      </g>
     </svg>
   );
 }
@@ -69,7 +85,7 @@ export function Segmented<T extends string>({ value, options, onChange }: { valu
   );
 }
 
-export function Badge({ tone = "", children, title }: { tone?: "" | "ink" | "ok" | "warn" | "danger" | "blue" | "cost"; children: ReactNode; title?: string }) {
+export function Badge({ tone = "", children, title }: { tone?: "" | "ink" | "ok" | "warn" | "danger" | "blue" | "cost" | "embed"; children: ReactNode; title?: string }) {
   return <span className={`badge ${tone}`} title={title}>{children}</span>;
 }
 

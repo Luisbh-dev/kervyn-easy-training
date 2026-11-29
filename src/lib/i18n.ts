@@ -32,7 +32,7 @@ const T = {
   "method.full.d": ["Ajusta todos los pesos. Lo más flexible; necesita mucha más memoria.", "Updates every weight. Most flexible; needs much more memory."],
 
   // inicio
-  "home.title": ["Ajusta modelos a lo tuyo", "Fine-tune models for your use"],
+  "home.title": ["Ajusta tu propio Kervyn, sin escribir código.", "Fine-tune your own Kervyn, no code needed."],
   "home.lead": ["Elige un modelo (los de Kervyn primero, o cualquiera de Hugging Face), trae tus datos y entrena en tu GPU, en tu servidor o en una GPU alquilada por horas.",
     "Pick a model (Kervyn's first, or any on Hugging Face), bring your data and train on your GPU, your server or a GPU rented by the hour."],
   "home.start": ["Empezar un ajuste", "Start a fine-tune"],
@@ -52,6 +52,8 @@ const T = {
   "home.follow": ["Seguir", "Follow"],
   "home.deleteMachine": ["Borrar máquina", "Delete machine"],
   "home.kervyn": ["Modelos de Kervyn", "Kervyn models"],
+  "home.eyebrow": ["Tus modelos · español e inglés", "Your own models · Spanish and English"],
+  "home.tune": ["Ajustar", "Fine-tune"],
 
   // asistente
   "wiz.model": ["Modelo", "Model"],
@@ -241,8 +243,8 @@ const T = {
   "set.appearance": ["Apariencia", "Appearance"],
   "set.theme": ["Tema", "Theme"],
   "set.auto": ["Automático", "Automatic"],
-  "set.paper": ["Papel", "Paper"],
-  "set.carbon": ["Carbón", "Charcoal"],
+  "set.paper": ["Claro", "Light"],
+  "set.carbon": ["Oscuro", "Dark"],
   "set.lang": ["Idioma", "Language"],
   "set.cloudKey": ["Clave SSH para máquinas alquiladas", "SSH key for rented machines"],
   "set.cloudKeyHelp": ["La aplicación crea su propia clave. RunPod la recibe al crear cada máquina; en Vast.ai se añade a tu cuenta.", "The app creates its own key. RunPod receives it per machine; on Vast.ai it's added to your account."],

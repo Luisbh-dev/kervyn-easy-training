@@ -72,16 +72,20 @@ export function Home() {
         </Notice>
       )}
 
-      <div className="page-head">
-        <div className="stack tight">
-          <span className="eyebrow">Kervyn Easy Training</span>
-          <h1>{t("home.title")}</h1>
-          <p className="muted" style={{ maxWidth: 640, margin: 0 }}>{t("home.lead")}</p>
+      <section className="hero">
+        <span className="eyebrow">{t("home.eyebrow")}</span>
+        <h1>{t("home.title")}</h1>
+        <p className="lead">{t("home.lead")}</p>
+        <div className="row wrap">
+          <button className="btn primary" onClick={() => { resetDraft(); go("new"); }}><Sparkles size={16} />{t("home.start")}</button>
+          <button className="btn" onClick={() => go("runs")}>{t("nav.runs")}</button>
         </div>
-        <button className="btn primary" onClick={() => { resetDraft(); go("new"); }}>
-          <Sparkles size={16} />{t("home.start")}
-        </button>
-      </div>
+        <div className="families">
+          <span><i className="dot dev" />{t("task.sft")} · {t("task.cpt")}</span>
+          <span><i className="dot embed" />{t("task.embeddings")} · {t("task.reranker")}</span>
+          <span><i className="dot data" />{t("task.classification")}</span>
+        </div>
+      </section>
 
       <div className="grid two">
         <Panel title={t("home.machine")} hint={system ? `${system.os} · ${system.arch}` : undefined}>
@@ -135,19 +139,20 @@ export function Home() {
         </Panel>
       </div>
 
-      <Panel title={t("home.kervyn")} hint="huggingface.co/Kervyn-AI">
+      <Panel title={<span className="row"><span className="sec-label">Kervyn-AI</span>{t("home.kervyn")}</span>} hint="huggingface.co/Kervyn-AI">
         {kervyn == null ? <Spinner /> : kervyn.length === 0 ? <span className="muted small">—</span> : (
           <div className="choices">
             {kervyn.map((m) => (
-              <button key={m.id} className="choice" onClick={() => startWith(m)}>
-                <span className="title"><span className="mono">{m.id.split("/")[1]}</span></span>
-                <span className="desc">{m.tasks.map((task) => t(`task.${task}` as const)).join(" · ") || m.pipeline}</span>
+              <button key={m.id} className={`choice ${m.tasks.some((task) => task === "embeddings" || task === "reranker") ? "embed" : "on"}`} onClick={() => startWith(m)}>
+                <span className="name">{m.id.split("/")[1].replace(/-/g, " ")}</span>
+                <span className="size">{f.params(m.params).replace(" ", "")}</span>
                 <span className="row wrap">
-                  <Badge>{f.params(m.params)}</Badge>
-                  {m.license && <Badge>{m.license}</Badge>}
-                  <span className="grow" />
-                  <ArrowRight size={15} />
+                  <Badge tone={m.tasks.some((task) => task === "embeddings" || task === "reranker") ? "embed" : "ok"}>
+                    {m.id.toLowerCase().includes("preview") ? "Preview · " : ""}{m.license ?? "—"}
+                  </Badge>
                 </span>
+                <span className="desc">{m.tasks.map((task) => t(`task.${task}` as const)).join(" · ") || m.pipeline}</span>
+                <span className="link row">{t("home.tune")} <ArrowRight size={14} /></span>
               </button>
             ))}
           </div>

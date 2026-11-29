@@ -19,7 +19,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["process", "io-util", "time", "sync", "macros", "rt-multi-thread", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "charset", "http2"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
