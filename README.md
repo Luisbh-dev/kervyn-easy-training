@@ -90,7 +90,9 @@ El motor es el mismo en todas partes y habla por **líneas JSON** (`start`, `sta
 ## Instalar
 
 Descarga el instalador de la última versión en **Releases** (Windows: `.msi` o `-setup.exe`; macOS: `.dmg`; Linux:
-`.AppImage` o `.deb`). Para entrenar en tu equipo, la primera vez pulsa **Inicio → Preparar esta máquina** (unos 5 GB).
+`.AppImage` o `.deb`). Los instaladores aún no van firmados: Windows puede avisar con SmartScreen (**Más información →
+Ejecutar de todas formas**) y macOS puede pedir que permitas la aplicación en **Ajustes del Sistema → Privacidad y
+seguridad**. Para entrenar en tu equipo, la primera vez pulsa **Inicio → Preparar esta máquina** (unos 5 GB).
 
 ## Desarrollar
 
@@ -124,23 +126,113 @@ Apache-2.0.
 
 ## English
 
-**Kervyn Easy Training** is a desktop app (Windows, macOS, Linux) to fine-tune Hugging Face models on your data without
-writing code — Kervyn's models first, any Hub model welcome.
+<p align="center">Fine-tuning for models, easy and graphical. On your GPU, on your server or on a GPU rented by the hour.</p>
 
-- **Tasks:** chat/instruction tuning, continued pre-training on raw text, embeddings, rerankers and text classification.
-- **Methods:** LoRA, QLoRA (4-bit) and full fine-tuning, with a recommended method and a GPU-memory estimate that tells you whether it fits.
-- **Simple and advanced modes:** simple mode only asks how much effort to spend (quick try, balanced, quality); advanced
-  mode exposes everything — optimiser, LR schedule (min-LR, restarts), warm-up, clipping, Adam betas, LoRA in depth
-  (rank, alpha, targets, rsLoRA, DoRA, modules to save, 4-bit quantisation), eval/save cadence, **early stopping** and
-  best checkpoint, precision, attention (sdpa, FlashAttention 2), length grouping, NEFTune, embedding losses (MNRL,
-  cached MNRL, CoSENT, AnglE) with **Matryoshka**, label smoothing, separate eval file/split, system prompt, and JSON
-  config copy/load.
-- **Data:** local JSONL/JSON/CSV/TSV/Parquet/TXT/Markdown or Hub datasets; format auto-detection and column mapping.
-- **Compute:** your local GPU (auto-detected; Python/PyTorch set up for you with `uv`), your own server over SSH, or
-  rented GPUs on RunPod and Vast.ai — live prices, **automatic deletion when done** and a **spending cap** per run.
-- **Environments:** one place for everywhere you can train — this machine, saved SSH servers (tested, with their GPUs),
-  RunPod and Vast.ai (balance and prices) — with a default that new fine-tunes start on.
-- **Live dashboard:** training/eval loss, learning rate, throughput, GPU memory, ETA and spend; stop-and-save; merge the
-  adapter, push to the Hub (private by default) and compare answers before/after.
-- Keys live in the **OS keychain**. Built with Tauri 2 (Rust), React + TypeScript and a Python engine (transformers,
-  PEFT, sentence-transformers). Apache-2.0.
+### What it is
+
+A desktop app (Windows, macOS and Linux) to fine-tune Hugging Face models on your own data without writing code.
+[Kervyn](https://huggingface.co/Kervyn-AI)'s models are listed first, but it works with any model on the Hub. The
+interface is available in Spanish and English (**Settings → Language**).
+
+1. **Model.** Choose what you want to achieve (chat and instructions, knowledge from raw text, embeddings for search,
+   a reranker or classification) and the model: Kervyn's, the popular ones, or any model you find by searching Hugging
+   Face. You see its parameters, licence, whether it is gated (you must accept a licence) and whether it ships a chat
+   template.
+2. **Data.** A file of your own (JSONL, JSON, CSV, TSV, Parquet, TXT, Markdown or a folder of texts) or a Hugging Face
+   dataset. The format is detected automatically (conversations, question and answer, Alpaca, raw text, pairs,
+   triplets, labels) and you can map by hand which column is which. Preview and an evaluation split.
+3. **Training.** LoRA, QLoRA (4-bit) or full fine-tuning, with the recommended method for your GPU and a **GPU memory
+   estimate** that tells you whether it fits. In **simple mode** you only choose how much effort to put in (quick try,
+   balanced or quality) and the app sets the values. In **advanced mode** you get everything: optimiser (AdamW, 8-bit,
+   Adafactor, Lion…), learning-rate schedule (with a minimum rate, restarts…), warm-up, gradient clipping, Adam betas,
+   LoRA in depth (rank, alpha, target modules, rsLoRA, DoRA, fully trained modules, 4-bit quantisation), evaluating and
+   saving every so many steps, **early stopping** and keeping the best checkpoint, precision, attention (sdpa,
+   FlashAttention 2), grouping by length, seed, NEFTune noise for chat, embedding losses (MNRL, cached MNRL, CoSENT,
+   AnglE) with **Matryoshka**, label smoothing… and for the data, a separate evaluation file or split and a system
+   message. The configuration can be copied and loaded as JSON.
+4. **Where.**
+   - **This machine:** detects your GPU (NVIDIA, AMD with ROCm or Apple Silicon) and installs Python, the PyTorch build
+     that matches your GPU and the libraries for you, in a folder of the app's own.
+   - **Your server over SSH:** tests the connection, sees its GPUs and trains there; if the connection drops, the job
+     keeps running and the app reattaches.
+   - **RunPod or Vast.ai:** live prices and availability (filtered by region); the machine is rented, trains and **is
+     deleted automatically when it finishes**, with a **spending cap** per job.
+   - **Environments:** one section that keeps everywhere you can train at hand: your machine, your SSH servers (saved,
+     tested, with their GPUs shown), RunPod and Vast.ai (balance and prices). Pick one as the default and new fine-tunes
+     start there.
+5. **Monitoring.** Training and evaluation loss, learning rate, throughput, GPU memory, time left and spend, live. Stop
+   and save what is done, or kill it. When it finishes: the adapter or the model on your computer, merge it into the
+   base model, push it to Hugging Face (private by default) and **try it**, comparing the answer before and after.
+
+| Home | Live run (dark mode) |
+|---|---|
+| <img src="docs/capturas/inicio.png" alt="Home: your machine and Kervyn's models"> | <img src="docs/capturas/ejecucion-oscuro.png" alt="Live run"> |
+| **Environments** | **Where (simple mode: the recommended GPU)** |
+| <img src="docs/capturas/entornos.png" alt="Environments: this machine, SSH servers, RunPod and Vast.ai"> | <img src="docs/capturas/donde.png" alt="Choosing where to train"> |
+| **Training in advanced mode** | |
+| <img src="docs/capturas/entrenamiento-avanzado.png" alt="Every setting of the advanced mode"> | |
+
+### Safety and money
+
+- Keys (Hugging Face, RunPod, Vast.ai) go to the **system keychain** (Windows Credential Manager, macOS Keychain,
+  Secret Service on Linux). Never to files, and never back to the interface in full.
+- Rented machines **are always deleted when the job ends**, whether it succeeds or fails, and the app checks that they
+  are gone. If you close the app while one is running, it warns you when you open it again and lets you follow or
+  delete it.
+- **Spending cap** per job: when it is reached, training stops, what is done is saved and the machine is deleted.
+- Your data never leaves your computer except to the server you choose.
+
+### How it is built
+
+| Part | Technology | Why |
+|---|---|---|
+| App | [Tauri 2](https://tauri.app) (Rust) | ~10 MB installer, native on Windows/macOS/Linux, secure |
+| Interface | React + TypeScript + Vite | With the kervyn.ai identity: Archivo and JetBrains Mono, Kervyn green, dark area with a mint accent, dark mode |
+| Training engine | Python: transformers, PEFT, sentence-transformers, bitsandbytes | The standard of the Hugging Face ecosystem |
+| Python environments | [uv](https://github.com/astral-sh/uv) (`--torch-backend=auto`) | Picks the right PyTorch build for each GPU by itself (CUDA, ROCm, CPU, Apple) |
+| Remote and cloud | The system's `ssh`/`scp`, RunPod and Vast.ai APIs | A rented machine is a throw-away SSH server |
+
+```
+src/             interface (React)
+src-tauri/       core (Rust): hardware, keychain, Hugging Face, jobs, environments, SSH, RunPod, Vast.ai
+engine/          engine (Python): python -m ket detect | inspect | train | merge | generate
+  bootstrap.sh   starts a job on a Linux server (installs uv and the environment, trains)
+```
+
+The engine is the same everywhere and talks in **JSON lines** (`start`, `stage`, `data`, `model`, `progress`, `eval`,
+`checkpoint`, `done`, `error`). To stop it, a `STOP` file in its output folder: it saves and finishes.
+
+### Install
+
+Download the installer of the latest version from **Releases** (Windows: `.msi` or `-setup.exe`; macOS: `.dmg`; Linux:
+`.AppImage` or `.deb`). The installers are not code-signed yet: Windows may show a SmartScreen warning (**More info →
+Run anyway**) and macOS may ask you to allow the app in **System Settings → Privacy & Security**. To train on your
+computer, the first time press **Home → Set up this machine** (about 5 GB).
+
+### Develop
+
+Requirements: Node 22, stable Rust, [uv](https://github.com/astral-sh/uv) and, on Linux, Tauri's libraries
+(`libwebkit2gtk-4.1-dev` and friends).
+
+```bash
+npm install
+npm run tauri dev          # the app, with hot reload
+npm run dev                # only the interface in the browser, with sample data
+```
+
+Tests:
+
+```bash
+# engine (tiny models, on CPU, ~1 min)
+cd engine && uv run --with torch --with-requirements requirements.txt --with pytest python -m pytest tests -q
+# interface
+npm run build
+# core
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+Installers: a `vX.Y.Z` tag and GitHub Actions builds them for the three platforms (`.github/workflows/release.yml`).
+
+### Licence
+
+Apache-2.0.
