@@ -7,6 +7,8 @@
 
 ---
 
+<p align="center"><img src="docs/capturas/entrenamiento.png" width="860" alt="Paso de entrenamiento con la estimación de memoria de GPU"></p>
+
 ## Qué es
 
 Una aplicación de escritorio (Windows, macOS y Linux) para ajustar modelos de Hugging Face a tus datos sin escribir
@@ -32,6 +34,10 @@ del Hub.
    restante y gasto, en directo. Parar guardando lo hecho o cortar. Al acabar: el adaptador o el modelo en tu equipo,
    unirlo con el modelo base, publicarlo en Hugging Face (privado por defecto) y **probarlo** comparando la respuesta
    antes y después.
+
+| Inicio | Ejecución en vivo (modo carbón) |
+|---|---|
+| <img src="docs/capturas/inicio.png" alt="Inicio: tu máquina y los modelos de Kervyn"> | <img src="docs/capturas/ejecucion-carbon.png" alt="Ejecución en vivo"> |
 
 ## Seguridad y dinero
 
