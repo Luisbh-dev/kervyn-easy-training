@@ -3,7 +3,8 @@ import { BookOpen, Code2, ExternalLink, Layers, ListChecks, MessagesSquare, Sear
 import { api, openExternal } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
-import { defaultTrain, methodsFor, recommendMethod, TASKS } from "../lib/presets";
+import { CAUSAL, defaultTrain, estimateVram, fit, methodsFor, recommendMethod, TASKS } from "../lib/presets";
+import { targetMemory } from "./TrainStep";
 import * as f from "../lib/format";
 import type { ModelSummary, Task } from "../lib/types";
 import { Badge, Field, Leader, Notice, Panel, Spinner, Toggle } from "../components/ui";
@@ -152,6 +153,14 @@ export function ModelStep() {
 
 function ModelRows({ models, selected, onPick }: { models: ModelSummary[]; selected: string; onPick: (id: string) => void }) {
   const t = useT();
+  const { draft } = useStore();
+  const memory = targetMemory();
+  // ni con el método que menos memoria gasta (QLoRA en modelos de lenguaje) cabe en la GPU elegida
+  const tooBig = (params: number | null) => {
+    if (!params || !memory) return false;
+    const e = estimateVram(params, draft.task, CAUSAL.includes(draft.task) ? "qlora" : "full", draft.train, 8);
+    return fit(e?.total ?? null, memory) === "no";
+  };
   return (
     <div className="model-list">
       {models.map((m) => (
@@ -161,6 +170,7 @@ function ModelRows({ models, selected, onPick }: { models: ModelSummary[]; selec
             {m.kervyn && <Badge tone="ok">Kervyn</Badge>}
             {m.params != null && <Badge>{f.params(m.params)}</Badge>}
             {m.gated && <Badge tone="warn" title={t("model.gatedHelp")}>{t("model.gated")}</Badge>}
+            {tooBig(m.params) && <Badge tone="danger" title={t("train.fitNo")}>{t("train.noFit")}</Badge>}
             <Badge>↓ {f.compact(m.downloads)}</Badge>
           </span>
         </button>

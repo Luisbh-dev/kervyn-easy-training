@@ -8,7 +8,9 @@ comentarios en español; la interfaz tiene inglés (`src/lib/i18n.ts`).
 
 - `src/`: interfaz React + TypeScript (Vite). Estado en `lib/store.ts` (zustand), puente con el núcleo en
   `lib/api.ts` (fuera de Tauri responde con datos de ejemplo: `npm run dev` enseña todas las pantallas), textos en
-  `lib/i18n.ts`, valores de partida, estimación de memoria y lista de ajustes avanzados (`ADVANCED_TRAIN`, `DEFAULT_LORA`,
+  `lib/i18n.ts`, conjuntos de ejemplo del Hub en `lib/examples.ts` (comprobados: Parquet y columnas que reconoce el motor),
+  estimación de duración y coste en `lib/presets.ts` (`estimateTime`, tabla `GPU_TFLOPS`, orientativa) y `lib/estimate.ts`,
+  valores de partida, estimación de memoria y lista de ajustes avanzados (`ADVANCED_TRAIN`, `DEFAULT_LORA`,
   `advancedChanges`) en `lib/presets.ts`. Dos modos de interfaz (`mode` en la tienda, guardado en el navegador): el
   sencillo esconde los hiperparámetros y avisa si hay ajustes avanzados cambiados; el avanzado lo enseña todo. Un ajuste
   nuevo del motor va en los dos lados: valor por defecto en `ADVANCED_TRAIN` (o `DEFAULT_LORA`) y lectura con
@@ -21,6 +23,7 @@ comentarios en español; la interfaz tiene inglés (`src/lib/i18n.ts`).
 - `src-tauri/src/`: núcleo en Rust. `system.rs` (hardware y GPU), `secrets.rs` (llavero del sistema), `hf.rs` (Hub),
   `files.rs` (vista previa de ficheros), `engine.rs` (entorno de Python con uv), `jobs.rs` (trabajos y eventos),
   `envs.rs` (servidores SSH guardados en «Entornos»: `environments.json`, solo la ruta de la clave, nunca la clave),
+  `stats.rs` (revisión del fichero de datos sin Python: repetidos, vacíos, tokens ≈ caracteres / 3,6, etiquetas),
   `remote.rs` (SSH/scp), `cloud.rs` (RunPod y Vast.ai, borrado y tope de gasto), `lib.rs` (órdenes para la interfaz).
 - `engine/`: motor en Python (`python -m ket`). `data.py` (carga y formatos), `causal.py` (LoRA/QLoRA/completo para
   modelos de lenguaje), `encoders.py` (embeddings, reranker, clasificación), `common.py` (Trainer → eventos, parada con

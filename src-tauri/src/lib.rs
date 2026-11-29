@@ -10,6 +10,7 @@ mod hf;
 mod jobs;
 mod remote;
 mod secrets;
+mod stats;
 mod system;
 mod util;
 
@@ -91,6 +92,12 @@ async fn hf_dataset_preview(id: String, config: Option<String>, split: Option<St
 #[tauri::command]
 fn preview_file(path: String, limit: Option<usize>) -> Res<files::FilePreview> {
     files::preview(&path, limit.unwrap_or(8))
+}
+
+/// Revisión del fichero de datos (filas repetidas, vacías, longitud en tokens, etiquetas), en un hilo aparte.
+#[tauri::command]
+async fn data_stats(path: String, task: String) -> Res<stats::DataStats> {
+    tauri::async_runtime::spawn_blocking(move || stats::scan(&path, &task)).await.map_err(util::err)?
 }
 
 /// Vista previa con el motor (formato detectado y filas normalizadas, como las verá el entrenamiento).
@@ -248,7 +255,7 @@ pub fn run() {
             system_info, engine_status, engine_setup, secrets_status, secret_set, secret_delete, hf_kervyn, hf_search, hf_model,
             hf_dataset_preview, preview_file, engine_inspect, job_create, job_start, job_stop, job_list, job_get, job_delete,
             job_reattach, job_generate, ssh_probe, runpod_gpus, runpod_balance, vast_offers, vast_balance, cloud_public_key,
-            cloud_live, cloud_delete, env_list, env_save, env_delete, env_check
+            cloud_live, cloud_delete, env_list, env_save, env_delete, env_check, data_stats
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo arrancar Kervyn Easy Training");

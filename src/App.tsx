@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { Activity, Home as HomeIcon, Plus, Server, Settings as SettingsIcon } from "lucide-react";
-import { api, on } from "./lib/api";
+import { api, on, requestAttention, setWindowTitle } from "./lib/api";
 import { useT } from "./lib/i18n";
 import { useStore } from "./lib/store";
-import type { JobMeta, Page } from "./lib/types";
+import type { JobEvent, JobMeta, Page } from "./lib/types";
 import { Logo } from "./components/ui";
 import { Home } from "./pages/Home";
 import { NewJob } from "./pages/NewJob";
@@ -22,6 +22,32 @@ export function App() {
     if (theme === "auto") delete document.documentElement.dataset.theme;
   }, [theme]);
   useEffect(() => { document.documentElement.lang = lang; }, [lang]);
+
+  // el título de la ventana lleva el progreso del entrenamiento en marcha; al terminar, aviso en la barra de tareas
+  useEffect(() => {
+    const progress = new Map<string, number>();
+    const last = new Map<string, JobMeta["status"]>();
+    const title = () => {
+      const values = [...progress.values()];
+      setWindowTitle(values.length ? `${Math.floor(Math.min(...values) * 100)} % · Kervyn Easy Training` : "Kervyn Easy Training");
+    };
+    const a = on<{ id: string; event: JobEvent }>("job-event", ({ id, event }) => {
+      const step = Number(event.step);
+      const total = Number(event.total_steps);
+      if (event.type === "progress" && total > 0 && Number.isFinite(step)) {
+        progress.set(id, Math.min(1, step / total));
+        title();
+      }
+    });
+    const b = on<JobMeta>("job-meta", (meta) => {
+      const before = last.get(meta.id);
+      last.set(meta.id, meta.status);
+      if (["running", "preparing", "provisioning"].includes(meta.status)) return;
+      if (progress.delete(meta.id)) title();
+      if (before && before !== meta.status && ["done", "error", "stopped"].includes(meta.status)) requestAttention();
+    });
+    return () => { a.then((u) => u()); b.then((u) => u()); };
+  }, []);
 
   useEffect(() => {
     api.systemInfo().then(setSystem).catch(() => setSystem(null));
@@ -70,7 +96,7 @@ export function App() {
           </div>
           <span className="help">{t(mode === "simple" ? "mode.simpleHelp" : "mode.advancedHelp")}</span>
         </div>
-        <div className="foot">{t("foot.text")}<div className="mono" style={{ marginTop: 6 }}>v0.1.0</div></div>
+        <div className="foot">{t("foot.text")}<div className="mono" style={{ marginTop: 6 }}>v{__APP_VERSION__}</div></div>
       </aside>
       <main className="main">
         {page === "home" && <Home />}

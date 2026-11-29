@@ -228,3 +228,24 @@ export interface SshEnv {
   checked: string | null;
   created: string | null;
 }
+
+/** Revisión de un fichero de datos local (la hace el núcleo, sin Python). Tokens aproximados: caracteres / 3,6. */
+export interface DataStats {
+  rows: number;
+  complete: boolean;
+  empty: number;
+  invalid: number;
+  duplicates: number;
+  tokens_mean: number;
+  tokens_p50: number;
+  tokens_p95: number;
+  tokens_max: number;
+  tokens_total: number;
+  over: [number, number][];
+  no_reply: number;
+  conversations: number;
+  turns_mean: number;
+  labels: [string, number][];
+  label_kinds: number;
+  note: string | null;
+}

@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import { newDraft, targetFor, type Preset } from "./presets";
-import type { Draft, EngineStatus, Mode, ModelDetail, Page, SshEnv, SystemInfo } from "./types";
+import type { DataStats, Draft, EngineStatus, Mode, ModelDetail, Page, SshEnv, SystemInfo } from "./types";
 
 type Lang = "es" | "en";
 type Theme = "auto" | "light" | "dark";
@@ -35,6 +35,8 @@ interface State {
   preset: Preset;
   model: ModelDetail | null;
   rows: number | null;
+  /** Revisión del fichero de datos local elegido (null: sin revisar, o datos del Hub). */
+  stats: DataStats | null;
   system: SystemInfo | null;
   engine: EngineStatus | null;
   /** Servidores SSH guardados en «Entornos». */
@@ -49,6 +51,9 @@ interface State {
   setPreset: (preset: Preset) => void;
   setModel: (model: ModelDetail | null) => void;
   setRows: (rows: number | null) => void;
+  setStats: (stats: DataStats | null) => void;
+  /** Abre en el asistente un borrador ya hecho (p. ej. el de una ejecución anterior), en el paso `step`. */
+  loadDraft: (draft: Draft, step: number) => void;
   setSystem: (system: SystemInfo | null) => void;
   setEngine: (engine: EngineStatus | null) => void;
   setEnvs: (envs: SshEnv[]) => void;
@@ -69,6 +74,7 @@ export const useStore = create<State>((set, get) => ({
   preset: "balanced",
   model: null,
   rows: null,
+  stats: null,
   system: null,
   engine: null,
   envs: [],
@@ -77,10 +83,12 @@ export const useStore = create<State>((set, get) => ({
   openRun: (id) => set({ page: "run", runId: id }),
   setStep: (step) => set({ step }),
   edit: (change) => set((state) => ({ draft: change(state.draft) })),
-  resetDraft: () => set({ draft: newDraft(targetFor(get().defaultEnv, get().envs)), model: null, rows: null, step: 0, preset: "balanced" }),
+  resetDraft: () => set({ draft: newDraft(targetFor(get().defaultEnv, get().envs)), model: null, rows: null, stats: null, step: 0, preset: "balanced" }),
+  loadDraft: (draft, step) => set({ draft, step, model: null, rows: null, stats: null, preset: "balanced", page: "new" }),
   setPreset: (preset) => set({ preset }),
   setModel: (model) => set({ model }),
   setRows: (rows) => set({ rows }),
+  setStats: (stats) => set({ stats }),
   setSystem: (system) => set({ system }),
   setEngine: (engine) => set({ engine }),
   setEnvs: (envs) => set((state) => {

@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import { useT, type Key } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import { CAUSAL, completeDraft, estimateSteps, estimateVram } from "../lib/presets";
+import { useEstimate } from "../lib/estimate";
 import * as f from "../lib/format";
 import type { Draft } from "../lib/types";
 import { Leader, Notice, Panel, Segmented, Spinner } from "../components/ui";
@@ -76,13 +77,15 @@ export function NewJob() {
 
 function Review({ onLaunched }: { onLaunched: (id: string) => void }) {
   const t = useT();
-  const { draft, model, rows, mode } = useStore();
+  const { draft, model, rows, mode, system } = useStore();
   const advanced = mode === "advanced";
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const gaps = missing(draft).flat();
   const estimate = estimateVram(model?.params ?? null, draft.task, draft.method, draft.train, draft.lora.r);
-  const steps = estimateSteps(rows ? Math.round(rows * (1 - draft.data.eval_fraction)) : null, draft.train);
+  const trainRows = rows ? Math.min(Math.round(rows * (draft.data.eval ? 1 : 1 - draft.data.eval_fraction)), draft.data.max_rows ?? Infinity) : null;
+  const steps = estimateSteps(trainRows, draft.train);
+  const time = useEstimate();
   const target = draft.target;
   const cloud = target.kind === "runpod" || target.kind === "vast";
 
@@ -133,6 +136,23 @@ function Review({ onLaunched }: { onLaunched: (id: string) => void }) {
         {advanced && <AdvancedReview />}
         {advanced && <ConfigPanel />}
         {gaps.length > 0 && <Notice tone="warn">{t("review.missing", { what: gaps.join(", ") })}</Notice>}
+        <Panel title={t("est.time")} hint={t("est.note")}>
+          {!time ? <span className="small muted">{t("est.unknown")}</span> : (
+            <div className="stack tight">
+              <span className="stat"><span className="value">≈ {f.duration(time.seconds)}</span></span>
+              <span className="small muted">{t("est.range", { low: f.duration(time.low), high: f.duration(time.high) })} · {t("est.setup", { t: f.duration(time.setup) })}</span>
+              {time.cost != null && (
+                <div className="leaders small" style={{ marginTop: 6 }}>
+                  <Leader k={t("est.cost")} v={`≈ ${f.money(time.cost)} · ${t("est.costRange", { high: f.money(time.costHigh) })}`} />
+                </div>
+              )}
+              {target.kind === "local" && system?.gpus.length === 0 && <Notice tone="warn">{t("est.cpu")}</Notice>}
+            </div>
+          )}
+        </Panel>
+        {cloud && time?.costHigh != null && time.costHigh > (target as { budget_usd: number }).budget_usd && (
+          <Notice tone="warn">{t("est.budgetShort", { cap: f.money((target as { budget_usd: number }).budget_usd), high: f.money(time.costHigh) })}</Notice>
+        )}
         {cloud && <Notice tone="warn">{t("review.cloudNote")}</Notice>}
         {error && <Notice tone="danger"><span className="small mono" style={{ whiteSpace: "pre-wrap" }}>{error}</span></Notice>}
         <button className="btn primary" style={{ height: 44 }} disabled={gaps.length > 0 || launching} onClick={launch}>

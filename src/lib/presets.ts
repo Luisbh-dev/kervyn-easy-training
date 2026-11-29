@@ -1,6 +1,6 @@
 // Valores de partida por tarea y método, y la estimación de memoria de GPU.
 
-import type { Draft, LoraConfig, Method, Target, Task, TrainConfig } from "./types";
+import type { DataStats, Draft, LoraConfig, Method, SshEnv, SystemInfo, Target, Task, TrainConfig } from "./types";
 
 export const TASKS: Task[] = ["sft", "cpt", "embeddings", "reranker", "classification"];
 export const CAUSAL: Task[] = ["sft", "cpt"];
@@ -61,7 +61,6 @@ export function advancedChanges(draft: Draft, params: number | null): string[] {
   }
   if (draft.data.system_prompt.trim()) out.push("system_prompt");
   if (draft.data.eval) out.push("eval");
-  if (draft.data.max_rows) out.push("max_rows");
   if (draft.model.revision) out.push("revision");
   if (draft.model.trust_remote_code) out.push("trust_remote_code");
   return out;
@@ -74,7 +73,7 @@ export function resetAdvanced(draft: Draft, params: number | null): Draft {
     ...draft,
     train: { ...basic, epochs: draft.train.epochs, max_length: draft.train.max_length, assistant_only_loss: draft.train.assistant_only_loss },
     lora: { ...DEFAULT_LORA, r: draft.lora.r, alpha: draft.lora.r * 2 },
-    data: { ...draft.data, system_prompt: "", eval: "", eval_split: "validation", max_rows: null },
+    data: { ...draft.data, system_prompt: "", eval: "", eval_split: "validation", max_rows: draft.data.max_rows },
     model: { ...draft.model, revision: null, trust_remote_code: false },
   };
 }
@@ -192,4 +191,106 @@ export function estimateSteps(rows: number | null, train: TrainConfig): number |
   const perStep = Math.max(1, train.batch_size * train.grad_accum);
   const steps = Math.ceil(rows / perStep) * Math.ceil(train.epochs);
   return train.max_steps > 0 ? Math.min(steps, train.max_steps) : steps;
+}
+
+// ---------------------------------------------------------------------------------------------- datos
+
+export const LENGTH_OPTIONS = [64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768];
+
+/** Longitud máxima que cubre el 95 % de los ejemplos con un poco de margen, dentro de lo razonable para la tarea
+ *  (los modelos de embeddings, reranker y clasificación suelen admitir 512). En «conocimiento» no hay recorte: el texto
+ *  se corta en bloques. */
+export function suggestLength(stats: DataStats | null, task: Task): number | null {
+  if (!stats || !stats.rows || task === "cpt") return null;
+  const causal = CAUSAL.includes(task);
+  const need = stats.tokens_p95 * 1.1 + 8;
+  const cap = causal ? 8192 : 512;
+  const pick = LENGTH_OPTIONS.find((n) => n >= need) ?? cap;
+  return Math.max(causal ? 256 : 64, Math.min(pick, cap));
+}
+
+/** Parte de los ejemplos (0–1) que pasa de `length` tokens y se recortaría. */
+export function overShare(stats: DataStats | null, length: number): number | null {
+  if (!stats || !stats.rows) return null;
+  const below = [...stats.over].filter(([l]) => l <= length).pop();
+  return below ? below[1] / stats.rows : 1;
+}
+
+// ---------------------------------------------------------------------------------------------- tiempo y coste
+
+/** Potencia de cálculo aproximada (TFLOPS densos en bf16/fp16) de las GPU más comunes. Orientativa. */
+const GPU_TFLOPS: [RegExp, number][] = [
+  [/B200|B300/i, 2250], [/H200|GH200/i, 989], [/H100.*(PCIe|NVL)/i, 756], [/H100/i, 989], [/A100|A800/i, 312], [/MI300/i, 1300],
+  [/MI250/i, 362], [/L40S/i, 362], [/L40\b/i, 181], [/6000 Ada/i, 364], [/RTX PRO 6000/i, 500], [/RTX PRO 5000/i, 300],
+  [/RTX PRO 4500/i, 200], [/RTX PRO 4000/i, 150], [/A6000/i, 155], [/A5000/i, 111], [/A4500/i, 95], [/A4000/i, 77], [/A40\b/i, 150],
+  [/A10G/i, 70], [/A10\b/i, 125], [/L4\b/i, 121], [/V100/i, 125], [/T4\b/i, 65], [/5090/, 210], [/5080/, 113], [/5070 Ti/, 88],
+  [/5070/, 62], [/4090/, 165], [/4080/, 98], [/4070 Ti/, 80], [/4070/, 58], [/4060/, 30], [/3090/, 71], [/3080/, 60], [/3070/, 41],
+  [/3060/, 26], [/7900 XTX/i, 123], [/7900/i, 100], [/Apple|\bM[1-4]\b/i, 10],
+];
+
+export function gpuTflops(name: string | null | undefined, memory: number | null | undefined): number | null {
+  const hit = name ? GPU_TFLOPS.find(([pattern]) => pattern.test(name)) : undefined;
+  if (hit) return hit[1];
+  if (!memory) return null;
+  return memory >= 70 ? 300 : memory >= 40 ? 150 : memory >= 20 ? 70 : 25;
+}
+
+/** La GPU donde se va a entrenar: la de esta máquina, la del servidor guardado o la alquilada. */
+export function targetGpu(target: Target, system: SystemInfo | null, envs: SshEnv[]): { name: string | null; memory: number | null; price: number | null } {
+  if (target.kind === "local") {
+    const gpu = system?.gpus[0];
+    return { name: gpu?.name ?? null, memory: gpu?.memory_gb ?? null, price: null };
+  }
+  if (target.kind === "ssh") {
+    const gpu = envs.find((e) => e.id === target.env_id)?.probe?.gpus[0];
+    return { name: gpu?.name ?? null, memory: gpu?.memory_gb ?? target.memory_gb ?? null, price: null };
+  }
+  if (target.kind === "runpod") return { name: target.gpu || null, memory: target.memory_gb ?? null, price: target.price_hour };
+  return { name: target.gpu || null, memory: target.memory_gb ?? null, price: target.price_hour || null };
+}
+
+export interface TimeEstimate {
+  /** Segundos de entrenamiento (sin preparar la máquina) y una horquilla. */
+  seconds: number;
+  low: number;
+  high: number;
+  /** Segundos de preparación: arrancar la máquina, instalar el entorno y bajar el modelo. */
+  setup: number;
+  tokens: number;
+  /** Coste en USD (máquina alquilada), con su horquilla. */
+  cost: number | null;
+  costHigh: number | null;
+}
+
+/**
+ * Duración aproximada: tokens que se van a procesar × operaciones por token (6·P en completo, 4·P con LoRA, +2·P con
+ * checkpointing de activaciones, ×1,3 en QLoRA) / (potencia de la GPU × aprovechamiento). Los modelos pequeños
+ * aprovechan peor la GPU. Orientativa: el real puede ser la mitad o el doble.
+ */
+export function estimateTime(draft: Draft, params: number | null, stats: DataStats | null, gpu: { name: string | null; memory: number | null; price: number | null },
+  cpu = false): TimeEstimate | null {
+  if (!params || !stats || !stats.rows) return null;
+  const train = draft.train;
+  const tflops = cpu ? 0.4 : gpuTflops(gpu.name, gpu.memory);
+  if (!tflops) return null;
+  const keep = draft.data.eval ? 1 : 1 - draft.data.eval_fraction;
+  let rows = stats.rows * keep;
+  if (draft.data.max_rows) rows = Math.min(rows, draft.data.max_rows);
+  const perRow = Math.min(stats.tokens_mean, train.max_length) * (train.group_by_length ? 1.1 : 1.35);
+  let tokens = draft.task === "cpt" ? stats.tokens_total * keep * (rows / Math.max(1, stats.rows * keep)) : rows * perRow;
+  tokens *= train.epochs;
+  if (train.max_steps > 0) {
+    const perStep = train.batch_size * train.grad_accum * (draft.task === "cpt" ? train.max_length : perRow);
+    tokens = Math.min(tokens, train.max_steps * perStep);
+  }
+  const full = draft.method === "full";
+  let perToken = params * (full ? 6 : 4) + (train.gradient_checkpointing ? 2 * params : 0);
+  if (draft.method === "qlora") perToken *= 1.3;
+  const use = cpu ? 0.5 : params < 3e8 ? 0.12 : params < 2e9 ? 0.25 : 0.35;
+  const seconds = (tokens * perToken) / (tflops * 1e12 * use) * 1.05;
+  const download = (params * 2) / 60e6; // bajar el modelo a ~60 MB/s
+  const setup = (draft.target.kind === "local" ? 60 : draft.target.kind === "ssh" ? 240 : 420) + download;
+  const hours = (s: number) => (s + setup) / 3600;
+  const cost = gpu.price ? hours(seconds) * gpu.price : null;
+  return { seconds, low: seconds * 0.6, high: seconds * 1.8, setup, tokens, cost, costHigh: gpu.price ? hours(seconds * 1.8) * gpu.price : null };
 }

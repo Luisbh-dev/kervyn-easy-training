@@ -4,6 +4,7 @@ import { api, pickKey } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import { estimateVram, fit, targetFor } from "../lib/presets";
+import { useEstimate } from "../lib/estimate";
 import * as f from "../lib/format";
 import type { CloudGpu, RemoteInfo, SshEnv, Target } from "../lib/types";
 import { Badge, Field, Leader, Notice, NumberInput, Panel, Segmented, Spinner, Toggle } from "../components/ui";
@@ -227,6 +228,7 @@ function BudgetFields({ target, setTarget }: { target: Extract<Target, { kind: "
   const t = useT();
   const advanced = useStore((s) => s.mode === "advanced");
   const hours = target.price_hour ? target.budget_usd / target.price_hour : null;
+  const time = useEstimate();
   return (
     <div className="stack">
       <div className="grid three" style={{ alignItems: "end" }}>
@@ -236,6 +238,12 @@ function BudgetFields({ target, setTarget }: { target: Extract<Target, { kind: "
         {advanced && <Field label={t("compute.disk")}><NumberInput value={target.disk_gb} min={20} onChange={(v) => setTarget({ ...target, disk_gb: Math.max(20, Math.round(v ?? 60)) })} /></Field>}
         {advanced && <Toggle checked={target.keep} onChange={(v) => setTarget({ ...target, keep: v })}>{t("compute.keep")}</Toggle>}
       </div>
+      {time?.cost != null && (
+        <span className={`small ${time.costHigh != null && time.costHigh > target.budget_usd ? "" : "muted"}`}>
+          {t("est.need", { t: f.duration(time.seconds + time.setup), c: `≈ ${f.money(time.cost)}` })}
+          {time.costHigh != null && time.costHigh > target.budget_usd && <> {t("est.budgetShort", { cap: f.money(target.budget_usd), high: f.money(time.costHigh) })}</>}
+        </span>
+      )}
       {advanced && (
         <Field label={t("compute.image")} help={t("compute.imageHelp")}>
           <input className="input mono" value={target.image ?? ""} placeholder="pytorch/pytorch:latest" onChange={(e) => setTarget({ ...target, image: e.target.value.trim() || null })} />

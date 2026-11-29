@@ -25,7 +25,10 @@ del Hub.
    Ves parámetros, licencia, si requiere aceptar licencia y si trae plantilla de chat.
 2. **Datos.** Un fichero tuyo (JSONL, JSON, CSV, TSV, Parquet, TXT, Markdown o una carpeta de textos) o un conjunto de
    Hugging Face. El formato se detecta solo (conversaciones, pregunta y respuesta, Alpaca, texto, pares, tripletes,
-   etiquetas) y puedes indicar a mano qué columna es cada cosa. Vista previa y parte de evaluación.
+   etiquetas) y puedes indicar a mano qué columna es cada cosa. Vista previa y parte de evaluación. La aplicación
+   **revisa el fichero entero**: ejemplos repetidos, vacíos o ilegibles, conversaciones sin respuesta, longitud en tokens
+   (con la longitud máxima recomendada, que en modo sencillo se pone sola) y reparto de etiquetas. Puedes arrastrar el
+   fichero a la ventana o, si no tienes datos a mano, probar con un conjunto de ejemplo de Hugging Face.
 3. **Entrenamiento.** LoRA, QLoRA (4 bits) o completo, con el método recomendado para tu GPU y **estimación de memoria de
    GPU** con aviso de si cabe. En **modo sencillo** solo eliges cuánto empeño poner (prueba rápida, equilibrado o
    calidad) y la aplicación pone los valores. En **modo avanzado** tienes todo: optimizador (AdamW, de 8 bits, Adafactor,
@@ -42,13 +45,15 @@ del Hub.
      y la aplicación se vuelve a enganchar.
    - **RunPod o Vast.ai:** precios y disponibilidad en directo (filtrados por región), se alquila la máquina, se entrena
      y **se borra sola al terminar**, con **tope de gasto** por trabajo.
+   - **Duración y coste estimados** antes de lanzar (orientativos), con aviso si el tope de gasto se queda corto.
    - **Entornos:** una sección para tener a mano dónde puedes entrenar: tu máquina, tus servidores por SSH (se
      guardan, se prueban y muestran sus GPU), RunPod y Vast.ai (saldo y precios). Eliges uno como predeterminado y los
      ajustes nuevos empiezan ahí.
 5. **Seguimiento.** Pérdida de entrenamiento y de evaluación, tasa de aprendizaje, velocidad, memoria de GPU, tiempo
    restante y gasto, en directo. Parar guardando lo hecho o cortar. Al acabar: el adaptador o el modelo en tu equipo,
    unirlo con el modelo base, publicarlo en Hugging Face (privado por defecto) y **probarlo** comparando la respuesta
-   antes y después.
+   antes y después. El progreso se ve en el título de la ventana y, al terminar, la aplicación avisa en la barra de
+   tareas. **Repetir con cambios** abre la configuración de cualquier ejecución en el asistente.
 
 | Inicio | Ejecución en vivo (modo oscuro) |
 |---|---|
@@ -79,7 +84,7 @@ del Hub.
 
 ```
 src/             interfaz (React)
-src-tauri/       núcleo (Rust): hardware, llavero, Hugging Face, trabajos, entornos, SSH, RunPod, Vast.ai
+src-tauri/       núcleo (Rust): hardware, llavero, Hugging Face, revisión de datos, trabajos, entornos, SSH, RunPod, Vast.ai
 engine/          motor (Python): python -m ket detect | inspect | train | merge | generate
   bootstrap.sh   arranque de un trabajo en un servidor Linux (instala uv y el entorno, entrena)
 ```
@@ -140,7 +145,10 @@ interface is available in Spanish and English (**Settings → Language**).
    template.
 2. **Data.** A file of your own (JSONL, JSON, CSV, TSV, Parquet, TXT, Markdown or a folder of texts) or a Hugging Face
    dataset. The format is detected automatically (conversations, question and answer, Alpaca, raw text, pairs,
-   triplets, labels) and you can map by hand which column is which. Preview and an evaluation split.
+   triplets, labels) and you can map by hand which column is which. Preview and an evaluation split. The app **checks
+   the whole file**: duplicated, empty or unreadable examples, conversations without a reply, length in tokens (with the
+   recommended max length, which simple mode sets by itself) and the label balance. You can drag the file onto the
+   window or, if you have no data at hand, try an example dataset from Hugging Face.
 3. **Training.** LoRA, QLoRA (4-bit) or full fine-tuning, with the recommended method for your GPU and a **GPU memory
    estimate** that tells you whether it fits. In **simple mode** you only choose how much effort to put in (quick try,
    balanced or quality) and the app sets the values. In **advanced mode** you get everything: optimiser (AdamW, 8-bit,
@@ -157,12 +165,15 @@ interface is available in Spanish and English (**Settings → Language**).
      keeps running and the app reattaches.
    - **RunPod or Vast.ai:** live prices and availability (filtered by region); the machine is rented, trains and **is
      deleted automatically when it finishes**, with a **spending cap** per job.
+   - **Estimated time and cost** before launching (a rough guide), with a warning if the spending cap may fall short.
    - **Environments:** one section that keeps everywhere you can train at hand: your machine, your SSH servers (saved,
      tested, with their GPUs shown), RunPod and Vast.ai (balance and prices). Pick one as the default and new fine-tunes
      start there.
 5. **Monitoring.** Training and evaluation loss, learning rate, throughput, GPU memory, time left and spend, live. Stop
    and save what is done, or kill it. When it finishes: the adapter or the model on your computer, merge it into the
    base model, push it to Hugging Face (private by default) and **try it**, comparing the answer before and after.
+   Progress shows in the window title and, when it finishes, the app flags itself in the taskbar. **Repeat with
+   changes** opens the configuration of any run in the wizard.
 
 | Home | Live run (dark mode) |
 |---|---|
@@ -194,7 +205,7 @@ interface is available in Spanish and English (**Settings → Language**).
 
 ```
 src/             interface (React)
-src-tauri/       core (Rust): hardware, keychain, Hugging Face, jobs, environments, SSH, RunPod, Vast.ai
+src-tauri/       core (Rust): hardware, keychain, Hugging Face, data check, jobs, environments, SSH, RunPod, Vast.ai
 engine/          engine (Python): python -m ket detect | inspect | train | merge | generate
   bootstrap.sh   starts a job on a Linux server (installs uv and the environment, trains)
 ```
