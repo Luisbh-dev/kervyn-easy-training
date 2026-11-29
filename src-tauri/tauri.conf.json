@@ -1,0 +1,40 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Kervyn Easy Training",
+  "version": "0.1.0",
+  "identifier": "ai.kervyn.easytraining",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Kervyn Easy Training",
+        "width": 1320,
+        "height": 860,
+        "minWidth": 1000,
+        "minHeight": 660
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "Ajuste fino de modelos, fácil y gráfico",
+    "longDescription": "Ajusta modelos de Hugging Face (Kervyn primero) con tu GPU, un servidor por SSH o una GPU alquilada en RunPod o Vast.ai.",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "resources": {
+      "../engine/ket/": "engine/ket/",
+      "../engine/requirements.txt": "engine/requirements.txt",
+      "../engine/bootstrap.sh": "engine/bootstrap.sh"
+    }
+  }
+}

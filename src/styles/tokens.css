@@ -1,0 +1,99 @@
+/* Kervyn — tokens de marca «papel y tinta» (los mismos del sitio y del panel de kervyn.ai), adaptados a la aplicación.
+   Papel (claro) por defecto; carbón (oscuro) con prefers-color-scheme salvo <html data-theme="light">, o siempre con
+   data-theme="dark". Ningún color fuera de este fichero. */
+:root {
+  color-scheme: light;
+  --kv-paper: #f2eee4;
+  --kv-paper-2: #e9e4d7;
+  --kv-ticket: #fbf9f4;
+  --kv-rule: #d9d2c1;
+  --kv-rule-2: #b4ac98;
+  --kv-ink: #16140f;
+  --kv-ink-soft: #2e2b23;
+  --kv-graphite: #5f5a4e;
+  --kv-coding: #1e40c8;
+  --kv-coding-wash: #e5e8f4;
+  --kv-agents: #b3330f;
+  --kv-ok: #1e7a4c;
+  --kv-ok-wash: #e3efe7;
+  --kv-warn: #8a5a00;
+  --kv-warn-wash: #f4ead4;
+  --kv-danger: #8e1b3f;
+  --kv-danger-wash: #f3e3e8;
+  --kv-mark: #f3de52;
+  --kv-mark-ink: #16140f;
+  /* gráficas: dos series validadas (CVD) sobre el ticket */
+  --kv-chart-1: #1e40c8;
+  --kv-chart-2: #b3330f;
+  --kv-chart-grid: #e4ddcc;
+  --kv-chart-wash: rgba(30, 64, 200, 0.1);
+  --kv-shadow: 0 1px 0 rgba(22, 20, 15, 0.04), 0 8px 24px -18px rgba(22, 20, 15, 0.35);
+
+  --kv-font-serif: "Newsreader", "Iowan Old Style", Georgia, serif;
+  --kv-font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --kv-font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --kv-radius-sm: 4px;
+  --kv-radius: 6px;
+  --kv-radius-lg: 8px;
+  --kv-radius-pill: 999px;
+  --kv-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --kv-leader: 1.5px dotted var(--kv-rule-2);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --kv-paper: #14130f;
+    --kv-paper-2: #1c1a16;
+    --kv-ticket: #201e19;
+    --kv-rule: #38342b;
+    --kv-rule-2: #5a5445;
+    --kv-ink: #ede7d8;
+    --kv-ink-soft: #dcd5c4;
+    --kv-graphite: #aba493;
+    --kv-coding: #9dafff;
+    --kv-coding-wash: #1e2236;
+    --kv-agents: #ff8b6b;
+    --kv-ok: #6ccb97;
+    --kv-ok-wash: #18271e;
+    --kv-warn: #e6b450;
+    --kv-warn-wash: #2b2412;
+    --kv-danger: #f6a8c0;
+    --kv-danger-wash: #2d1a21;
+    --kv-mark: #5c5117;
+    --kv-mark-ink: #f8edb4;
+    --kv-chart-1: #7489ee;
+    --kv-chart-2: #de6040;
+    --kv-chart-grid: #2e2b24;
+    --kv-chart-wash: rgba(116, 137, 238, 0.12);
+    --kv-shadow: 0 1px 0 rgba(0, 0, 0, 0.3), 0 10px 28px -18px rgba(0, 0, 0, 0.8);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --kv-paper: #14130f;
+  --kv-paper-2: #1c1a16;
+  --kv-ticket: #201e19;
+  --kv-rule: #38342b;
+  --kv-rule-2: #5a5445;
+  --kv-ink: #ede7d8;
+  --kv-ink-soft: #dcd5c4;
+  --kv-graphite: #aba493;
+  --kv-coding: #9dafff;
+  --kv-coding-wash: #1e2236;
+  --kv-agents: #ff8b6b;
+  --kv-ok: #6ccb97;
+  --kv-ok-wash: #18271e;
+  --kv-warn: #e6b450;
+  --kv-warn-wash: #2b2412;
+  --kv-danger: #f6a8c0;
+  --kv-danger-wash: #2d1a21;
+  --kv-mark: #5c5117;
+  --kv-mark-ink: #f8edb4;
+  --kv-chart-1: #7489ee;
+  --kv-chart-2: #de6040;
+  --kv-chart-grid: #2e2b24;
+  --kv-chart-wash: rgba(116, 137, 238, 0.12);
+  --kv-shadow: 0 1px 0 rgba(0, 0, 0, 0.3), 0 10px 28px -18px rgba(0, 0, 0, 0.8);
+}

@@ -1,0 +1,159 @@
+import { useEffect, useState } from "react";
+import { BookOpen, Code2, ExternalLink, Layers, ListChecks, MessagesSquare, Search, ShieldAlert } from "lucide-react";
+import { api, openExternal } from "../lib/api";
+import { useT } from "../lib/i18n";
+import { useStore } from "../lib/store";
+import { defaultTrain, methodsFor, recommendMethod, TASKS } from "../lib/presets";
+import * as f from "../lib/format";
+import type { ModelSummary, Task } from "../lib/types";
+import { Badge, Leader, Notice, Panel, Spinner, Toggle } from "../components/ui";
+
+const TASK_ICON = { sft: MessagesSquare, cpt: BookOpen, embeddings: Search, reranker: ListChecks, classification: Layers };
+
+export function ModelStep() {
+  const t = useT();
+  const { draft, edit, model, setModel, system } = useStore();
+  const [query, setQuery] = useState("");
+  const [kervyn, setKervyn] = useState<ModelSummary[] | null>(null);
+  const [results, setResults] = useState<ModelSummary[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [custom, setCustom] = useState("");
+
+  useEffect(() => { api.hfKervyn().then(setKervyn).catch(() => setKervyn([])); }, []);
+
+  useEffect(() => {
+    setLoading(true);
+    setError(null);
+    const timer = setTimeout(() => {
+      api.hfSearch(query, draft.task, 25)
+        .then(setResults)
+        .catch((e) => { setResults([]); setError(String(e)); })
+        .finally(() => setLoading(false));
+    }, query ? 350 : 0);
+    return () => clearTimeout(timer);
+  }, [query, draft.task]);
+
+  const chooseTask = (task: Task) => {
+    const method = methodsFor(task).includes(draft.method) ? draft.method : methodsFor(task)[0];
+    edit((d) => ({ ...d, task, method, train: defaultTrain(task, method, model?.params ?? null) }));
+  };
+
+  const choose = async (id: string) => {
+    edit((d) => ({ ...d, model: { ...d.model, id } }));
+    setModel(null);
+    try {
+      const detail = await api.hfModel(id);
+      setModel(detail);
+      const memory = system?.gpus[0]?.memory_gb ?? null;
+      const train = defaultTrain(draft.task, draft.method, detail.params);
+      const method = recommendMethod(detail.params, draft.task, train, memory);
+      edit((d) => ({ ...d, method, train: defaultTrain(d.task, method, detail.params),
+        name: d.name || `${id.split("/").pop()?.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${d.task}` }));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const kervynForTask = (kervyn ?? []).filter((m) => m.tasks.includes(draft.task));
+  const others = (results ?? []).filter((m) => !m.kervyn);
+
+  return (
+    <div className="stack loose">
+      <Panel title={t("model.task")}>
+        <div className="choices">
+          {TASKS.map((task) => {
+            const Icon = TASK_ICON[task];
+            return (
+              <button key={task} className={`choice ${draft.task === task ? "on" : ""}`} onClick={() => chooseTask(task)} aria-pressed={draft.task === task}>
+                <span className="title"><Icon size={17} />{t(`task.${task}` as const)}</span>
+                <span className="desc">{t(`task.${task}.d` as const)}</span>
+              </button>
+            );
+          })}
+        </div>
+      </Panel>
+
+      <div className="grid" style={{ gridTemplateColumns: "minmax(0, 1.45fr) minmax(0, 1fr)", alignItems: "start" }}>
+        <Panel title={t("model.pick")}>
+          <div className="stack">
+            <div className="search">
+              <Search size={16} />
+              <input className="input" placeholder={t("model.search")} value={query} onChange={(e) => setQuery(e.target.value)} autoFocus />
+            </div>
+            {!query && kervynForTask.length > 0 && (
+              <div className="stack tight">
+                <span className="eyebrow">{t("model.kervynFirst")}</span>
+                <div className="panel flush"><ModelRows models={kervynForTask} selected={draft.model.id} onPick={choose} /></div>
+              </div>
+            )}
+            <div className="stack tight">
+              <span className="eyebrow row">{query ? t("model.results") : t("model.popular")} {loading && <Spinner size={12} />}</span>
+              {error && <Notice tone="danger"><span className="small">{error}</span></Notice>}
+              <div className="panel flush" style={{ maxHeight: 420, overflow: "auto" }}>
+                {others.length ? <ModelRows models={others} selected={draft.model.id} onPick={choose} /> : !loading && <div className="empty small">—</div>}
+              </div>
+            </div>
+            <div className="field">
+              <label>{t("model.custom")}</label>
+              <div className="row">
+                <input className="input mono" placeholder="organización/modelo" value={custom} onChange={(e) => setCustom(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && custom.includes("/") && choose(custom.trim())} />
+                <button className="btn" disabled={!custom.includes("/")} onClick={() => choose(custom.trim())}>{t("model.use")}</button>
+              </div>
+            </div>
+          </div>
+        </Panel>
+
+        <Panel title={t("model.selected")}>
+          {!draft.model.id ? <span className="muted small">—</span> : !model ? <Spinner /> : (
+            <div className="stack">
+              <div className="row between">
+                <strong className="mono" style={{ wordBreak: "break-all" }}>{model.id}</strong>
+                {model.kervyn && <Badge tone="ink">Kervyn</Badge>}
+              </div>
+              <div className="leaders">
+                <Leader k={t("model.params")} v={f.params(model.params)} />
+                <Leader k={t("model.license")} v={model.license ?? "—"} />
+                <Leader k={t("model.arch")} v={model.architectures[0] ?? model.model_type ?? "—"} />
+                <Leader k={t("model.size")} v={f.gb(model.size_gb)} />
+                <Leader k="Hugging Face" v={`${f.compact(model.downloads)} ${t("common.downloads")}`} />
+              </div>
+              {model.tasks.length > 0 && !model.tasks.includes(draft.task) && (
+                <Notice tone="warn">{t("model.taskMismatch", { task: t(`task.${draft.task}` as const) })}</Notice>
+              )}
+              {model.gated && <Notice tone="warn"><strong>{t("model.gated")}.</strong> {t("model.gatedHelp")}</Notice>}
+              {draft.task === "sft" && !model.has_chat_template && <Notice>{t("model.noChat")}</Notice>}
+              <Toggle checked={draft.model.trust_remote_code} onChange={(v) => edit((d) => ({ ...d, model: { ...d.model, trust_remote_code: v } }))}>
+                <span className="row"><Code2 size={14} />{t("model.trust")}</span>
+              </Toggle>
+              {draft.model.trust_remote_code && <Notice tone="warn"><span className="row"><ShieldAlert size={14} />{t("model.trustHelp")}</span></Notice>}
+              <button className="btn small" onClick={() => openExternal(`https://huggingface.co/${model.id}`)}>
+                <ExternalLink size={14} />{t("model.open")}
+              </button>
+            </div>
+          )}
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+function ModelRows({ models, selected, onPick }: { models: ModelSummary[]; selected: string; onPick: (id: string) => void }) {
+  const t = useT();
+  return (
+    <div className="model-list">
+      {models.map((m) => (
+        <button key={m.id} className={`model-row ${selected === m.id ? "on" : ""}`} onClick={() => onPick(m.id)} aria-pressed={selected === m.id}>
+          <span className="id">{m.id}</span>
+          <span className="meta">
+            {m.kervyn && <Badge tone="ink">Kervyn</Badge>}
+            {m.params != null && <Badge>{f.params(m.params)}</Badge>}
+            {m.gated && <Badge tone="warn" title={t("model.gatedHelp")}>{t("model.gated")}</Badge>}
+            <Badge>↓ {f.compact(m.downloads)}</Badge>
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
