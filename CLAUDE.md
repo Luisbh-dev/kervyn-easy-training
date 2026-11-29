@@ -44,6 +44,10 @@ comentarios en español; la interfaz tiene inglés (`src/lib/i18n.ts`).
   la CI lo hace). Desde un Linux sin esas bibliotecas se puede comprobar contra Windows con
   `cargo check --target x86_64-pc-windows-msvc`, poniendo en el PATH un `llvm-rc` de mentira y un preprocesador
   (`CC_x86_64_pc_windows_msvc`) que acepte las opciones de MSVC: `cargo check` no enlaza.
+- Versiones de Tauri: `tauri build` se niega a construir si el paquete de npm `@tauri-apps/api` y el crate `tauri` no
+  son de la misma versión menor (2.12 con 2.12). Por eso `package.json` fija `~2.12.x`; para subir de menor hay que
+  subir los dos a la vez (y los complementos de diálogo y opener tienen que admitirla). `npx tauri build --ci
+  --no-bundle` hace esa comprobación al principio, también en una máquina sin las bibliotecas del sistema.
 - Capturas de la interfaz: `npm run build && npx vite preview`, y un navegador sin ventana.
 
 ## Reglas
