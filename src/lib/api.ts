@@ -2,7 +2,7 @@
 // con datos de ejemplo, para poder ver todas las pantallas sin GPU ni claves.
 
 import type {
-  CloudGpu, Draft, EngineStatus, FilePreview, JobEvent, JobMeta, ModelDetail, ModelSummary, RemoteInfo, SshEnv, SystemInfo, Task,
+  CloudGpu, DataStats, Draft, EngineStatus, FilePreview, JobEvent, JobMeta, ModelDetail, ModelSummary, RemoteInfo, SshEnv, SystemInfo, Task,
 } from "./types";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -57,7 +57,41 @@ export const api = {
   envSave: (env: SshEnv) => call<SshEnv>("env_save", { env }),
   envDelete: (id: string) => call<void>("env_delete", { id }),
   envCheck: (id: string) => call<SshEnv>("env_check", { id }),
+  dataStats: (path: string, task: Task) => call<DataStats>("data_stats", { path, task }),
 };
+
+/** Ficheros soltados sobre la ventana (arrastrar y soltar). `hover` avisa mientras se arrastra por encima. */
+export async function onFileDrop(handler: (paths: string[]) => void, hover: (over: boolean) => void): Promise<Unlisten> {
+  if (!inTauri) return () => undefined;
+  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+  return getCurrentWebview().onDragDropEvent((event) => {
+    const payload = event.payload;
+    if (payload.type === "drop") {
+      hover(false);
+      handler(payload.paths);
+    } else {
+      hover(payload.type !== "leave");
+    }
+  });
+}
+
+/** Título de la ventana (con el progreso del entrenamiento en marcha). */
+export async function setWindowTitle(title: string) {
+  if (!inTauri) {
+    document.title = title;
+    return;
+  }
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().setTitle(title).catch(() => undefined);
+}
+
+/** Si la ventana no está delante, la marca en la barra de tareas (Windows, Linux) o hace saltar el icono (macOS). */
+export async function requestAttention() {
+  if (!inTauri) return;
+  const { getCurrentWindow, UserAttentionType } = await import("@tauri-apps/api/window");
+  const window = getCurrentWindow();
+  if (!(await window.isFocused().catch(() => true))) await window.requestUserAttention(UserAttentionType.Informational).catch(() => undefined);
+}
 
 export async function pickFile(directory = false): Promise<string | null> {
   if (!inTauri) return directory ? "/datos/corpus" : "/datos/conversaciones.jsonl";
@@ -155,6 +189,10 @@ function mock(cmd: string, args?: Record<string, unknown>): unknown {
   switch (cmd) {
     case "env_list":
       return mockEnvs;
+    case "data_stats":
+      return { rows: 5040, complete: true, empty: 0, invalid: 0, duplicates: 37, tokens_mean: 412.6, tokens_p50: 318, tokens_p95: 1182, tokens_max: 4096,
+        tokens_total: 2_079_500, over: [[64, 5040], [128, 4790], [256, 3210], [512, 1350], [1024, 410], [2048, 9], [4096, 0], [8192, 0], [16384, 0], [32768, 0]],
+        no_reply: 3, conversations: 5040, turns_mean: 3.4, labels: [], label_kinds: 0, note: null };
     case "env_save": {
       const env = { ...(args?.env as SshEnv) };
       if (!env.id) env.id = `ssh-${Date.now()}`;
@@ -196,9 +234,15 @@ function mock(cmd: string, args?: Record<string, unknown>): unknown {
             { role: "assistant", content: "Ve a Perfil → Seguridad y pulsa «Cambiar contraseña»." }] },
           { messages: [{ role: "user", content: "No me llega la factura." }, { role: "assistant", content: "La tienes en Facturación; si no aparece, dime tu número de cliente." }] },
         ] };
-    case "hf_dataset_preview":
-      return { columns: ["instruction", "input", "output"], config: "default", split: "train", splits: [{ config: "default", split: "train" }],
-        rows: [{ instruction: "Resume el texto", input: "El BOE publica hoy…", output: "Resumen: …" }] };
+    case "hf_dataset_preview": {
+      const config = String(args?.config || "default");
+      const labeled = String(args?.id).includes("Classification") || String(args?.id).includes("imdb");
+      return labeled
+        ? { columns: ["text", "label"], config, split: "train", splits: [{ config, split: "train" }],
+            rows: [{ text: "pon una alarma a las siete", label: "alarm_set" }, { text: "¿qué tiempo hará mañana?", label: "weather_query" }] }
+        : { columns: ["instruction", "input", "output"], config, split: "train", splits: [{ config, split: "train" }],
+            rows: [{ instruction: "Resume el texto", input: "El BOE publica hoy…", output: "Resumen: …" }] };
+    }
     case "runpod_gpus":
       return [
         { id: "NVIDIA RTX A5000", name: "RTX A5000", memory_gb: 24, price_hour: 0.27, availability: "HIGH" },
@@ -223,7 +267,10 @@ function mock(cmd: string, args?: Record<string, unknown>): unknown {
       return mockJobs;
     case "job_get": {
       const meta = mockJobs.find((j) => j.id === args?.id) ?? mockJobs[0];
-      return { meta, job: null, events: meta.status === "running" ? mockEvents() : mockEvents().concat([{ t: 999, type: "done", final_loss: 0.214 }]), dir: "/jobs/" + meta.id };
+      const job = { name: meta.name, task: meta.task, model: { id: meta.model, revision: null, trust_remote_code: false }, method: meta.method,
+        data: { source: "local", train: "/datos/conversaciones.jsonl", eval: "", config: "", split: "train", eval_fraction: 0.05, format: "messages",
+          columns: { messages: "messages" }, max_rows: null }, train: { epochs: 3, lr: 1e-4, batch_size: 4, grad_accum: 4, max_length: 2048 } };
+      return { meta, job, events: meta.status === "running" ? mockEvents() : mockEvents().concat([{ t: 999, type: "done", final_loss: 0.214 }]), dir: "/jobs/" + meta.id };
     }
     case "job_create":
       return { ...mockJobs[0], id: "nuevo", status: "ready" };

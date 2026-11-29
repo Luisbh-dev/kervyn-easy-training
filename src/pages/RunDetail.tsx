@@ -1,13 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ExternalLink, FolderOpen, Link2, MessageSquare, OctagonX, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, CopyPlus, ExternalLink, FolderOpen, Link2, MessageSquare, OctagonX, Square, Trash2 } from "lucide-react";
 import { api, on, openExternal, openFolder } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import * as f from "../lib/format";
-import type { JobEvent, JobMeta } from "../lib/types";
+import { completeDraft } from "../lib/presets";
+import type { Draft, JobEvent, JobMeta, Target } from "../lib/types";
 import { LineChart } from "../components/LineChart";
 import { Badge, Leader, Meter, Notice, Panel, Spinner, Stat } from "../components/ui";
 import { StatusBadge, whereLabel } from "./Runs";
+
+/** «nombre» → «nombre-2», «nombre-2» → «nombre-3». */
+export function nextName(name: string): string {
+  const match = name.match(/^(.*)-(\d+)$/);
+  return match ? `${match[1]}-${Number(match[2]) + 1}` : `${name}-2`;
+}
+
+/** Abre la configuración de una ejecución en el asistente, en «Revisar», para cambiarla y lanzarla otra vez. */
+async function reuse(meta: JobMeta) {
+  const { job } = await api.jobGet(meta.id);
+  const { id: _id, ...saved } = (job ?? {}) as Partial<Draft> & { id?: string };
+  const draft = completeDraft({ ...saved, name: nextName(meta.name) }, meta.target as Target);
+  const store = useStore.getState();
+  store.loadDraft(draft, 4);
+  api.hfModel(draft.model.id).then(store.setModel).catch(() => undefined);
+  if (draft.data.source === "local" && draft.data.train) {
+    api.previewFile(draft.data.train).then((p) => store.setRows(p.total_rows)).catch(() => undefined);
+    api.dataStats(draft.data.train, draft.task).then(store.setStats).catch(() => undefined);
+  }
+}
 
 export function RunDetail() {
   const t = useT();
@@ -54,6 +75,7 @@ export function RunDetail() {
           {!busyStatus && meta.target.kind !== "local" && meta.status !== "done" && meta.remote_dir && (
             <button className="btn" disabled={busy} onClick={() => act(() => api.jobReattach(meta.id))}><Link2 size={14} />{t("run.follow")}</button>
           )}
+          <button className="btn" disabled={busy} title={t("run.reuseHelp")} onClick={() => act(() => reuse(meta))}><CopyPlus size={14} />{t("run.reuse")}</button>
           {!busyStatus && <button className="btn" disabled={busy} onClick={() => act(() => api.jobStart(meta.id))}>{t("run.restart")}</button>}
           {dir && <button className="btn" onClick={() => openFolder(dir)}><FolderOpen size={14} />{t("run.folder")}</button>}
           {!busyStatus && <button className="btn ghost danger" disabled={busy || (!!cloud && !cloud.deleted)} onClick={() => act(async () => { await api.jobDelete(meta.id); go("runs"); })}><Trash2 size={14} /></button>}

@@ -43,7 +43,7 @@ const T = {
   "method.full.d": ["Ajusta todos los pesos. Lo más flexible; necesita mucha más memoria.", "Updates every weight. Most flexible; needs much more memory."],
 
   // inicio
-  "home.title": ["Ajusta tu propio Kervyn, sin escribir código.", "Fine-tune your own Kervyn, no code needed."],
+  "home.title": ["Ajusta cualquier modelo, sin escribir código.", "Fine-tune any model, no code needed."],
   "home.lead": ["Elige un modelo (los de Kervyn primero, o cualquiera de Hugging Face), trae tus datos y entrena en tu GPU, en tu servidor o en una GPU alquilada por horas.",
     "Pick a model (Kervyn's first, or any on Hugging Face), bring your data and train on your GPU, your server or a GPU rented by the hour."],
   "home.start": ["Empezar un ajuste", "Start a fine-tune"],
@@ -315,6 +315,64 @@ const T = {
   "envs.engineNeeded": ["Falta preparar el entorno de entrenamiento", "Training environment not set up yet"],
   "envs.use": ["Entrenar aquí", "Train here"],
   "envs.live": ["Máquinas alquiladas en marcha", "Rented machines running"],
+
+  // revisión de los datos
+  "check.title": ["Revisión de los datos", "Data check"],
+  "check.sample": ["muestra", "sample"],
+  "check.rows": ["Ejemplos", "Examples"],
+  "check.tokens": ["Tokens por ejemplo", "Tokens per example"],
+  "check.tokensDetail": ["mediana {p50} · 95 % ≤ {p95} · máx. {max}", "median {p50} · 95 % ≤ {p95} · max {max}"],
+  "check.repeated": ["Repetidos", "Duplicates"],
+  "check.broken": ["Vacíos o ilegibles", "Empty or unreadable"],
+  "check.running": ["Revisando el fichero…", "Checking the file…"],
+  "check.invalid": ["{n} líneas no se pueden leer (no son JSON válido): el entrenamiento fallaría. Corrígelas o quítalas.",
+    "{n} lines can't be read (not valid JSON): training would fail. Fix or remove them."],
+  "check.few": ["Solo {n} ejemplos: con tan pocos el modelo apenas cambia. Lo normal es partir de unos cientos.",
+    "Only {n} examples: with so few the model barely changes. A few hundred is a usual starting point."],
+  "check.duplicates": ["{n} ejemplos repetidos ({p} %): el modelo los aprende de memoria. Conviene quitarlos.",
+    "{n} duplicated examples ({p} %): the model memorises them. Better remove them."],
+  "check.empty": ["{n} ejemplos vacíos: se descartan.", "{n} empty examples: they're dropped."],
+  "check.noReply": ["{n} conversaciones sin respuesta del asistente: se descartan al entrenar.",
+    "{n} conversations without an assistant reply: they're dropped when training."],
+  "check.truncated": ["El {p} % de los ejemplos pasa de la longitud máxima ({len} tokens) y se recortará.",
+    "{p} % of the examples are longer than the max length ({len} tokens) and will be cut."],
+  "check.suggest": ["Longitud recomendada: {len} tokens (cubre el 95 % de tus ejemplos).", "Recommended length: {len} tokens (covers 95 % of your examples)."],
+  "check.applied": ["Longitud máxima ajustada a tus datos: {len} tokens.", "Max length set from your data: {len} tokens."],
+  "check.use": ["Usar {len}", "Use {len}"],
+  "check.oneLabel": ["Solo hay una etiqueta: para clasificar hacen falta al menos dos.", "There's only one label: classification needs at least two."],
+  "check.imbalance": ["Clases muy desequilibradas: «{a}» tiene {na} ejemplos y «{b}» solo {nb}. El modelo tenderá a la mayoritaria.",
+    "Very unbalanced classes: “{a}” has {na} examples and “{b}” only {nb}. The model will lean towards the majority."],
+  "check.labels": ["Etiquetas ({n})", "Labels ({n})"],
+  "check.good": ["Los datos tienen buena pinta.", "The data looks good."],
+  "check.approx": ["Tokens aproximados (por caracteres); el tokenizador del modelo puede variar un 20 %.", "Approximate tokens (from characters); the model's tokenizer may differ by 20 %."],
+
+  // ejemplos del Hub
+  "examples.title": ["¿No tienes datos a mano? Prueba con uno de ejemplo", "No data at hand? Try an example"],
+  "examples.help": ["Conjuntos públicos de Hugging Face. Revisa su licencia en la ficha antes de usar el resultado.",
+    "Public Hugging Face datasets. Check each licence on its page before using the result."],
+  "examples.use": ["Usar este", "Use this one"],
+  "data.limit": ["Se usan como mucho {n} filas, para ir rápido.", "At most {n} rows are used, to go fast."],
+  "data.useAll": ["Usar todas", "Use all"],
+  "data.drop": ["Suelta el fichero para usarlo", "Drop the file to use it"],
+  "data.dropHint": ["También puedes arrastrar aquí el fichero.", "You can also drag the file here."],
+
+  // estimación
+  "est.time": ["Duración estimada", "Estimated time"],
+  "est.range": ["entre {low} y {high}", "between {low} and {high}"],
+  "est.setup": ["más ≈ {t} de preparar la máquina y bajar el modelo", "plus ≈ {t} to set up the machine and download the model"],
+  "est.cost": ["Coste estimado", "Estimated cost"],
+  "est.costRange": ["hasta {high}", "up to {high}"],
+  "est.budgetShort": ["El tope de gasto ({cap}) puede quedarse corto: el entrenamiento podría costar hasta {high}. Si se llega al tope, se para guardando lo hecho.",
+    "The spending cap ({cap}) may fall short: training could cost up to {high}. If the cap is reached, it stops and saves what's done."],
+  "est.need": ["Este ajuste necesita ≈ {t} ({c}).", "This fine-tune needs ≈ {t} ({c})."],
+  "est.note": ["Orientativo: depende de la GPU, de los datos y de la red.", "Rough guide: it depends on the GPU, the data and the network."],
+  "est.unknown": ["Sin estimación: hace falta revisar los datos (fichero local) y saber la GPU.", "No estimate: needs a checked local data file and a known GPU."],
+  "est.cpu": ["En CPU el entrenamiento es muy lento: úsalo solo con modelos pequeños.", "Training on CPU is very slow: only for small models."],
+
+  // ejecuciones: repetir
+  "run.reuse": ["Repetir con cambios", "Repeat with changes"],
+  "run.reuseHelp": ["Abre esta configuración en el asistente para cambiar lo que quieras y lanzarla de nuevo.",
+    "Opens this configuration in the wizard to change anything and launch it again."],
 
   // ejecuciones
   "runs.title": ["Ejecuciones", "Runs"],
