@@ -235,9 +235,12 @@ export interface LoraConfig {
   double_quant: boolean;
 }
 
+export type DataSource = "local" | "hub" | "git";
+
 export interface DataSpec {
-  /** `git`: un repositorio de GitHub o GitLab bajado a una carpeta de la aplicación (para el motor, datos locales). */
-  source: "local" | "hub" | "git";
+  /** `git`: un repositorio de GitHub o GitLab bajado a una carpeta de la aplicación (para el motor, datos locales). Con
+   *  partes, el de la primera (espejo); la evaluación (`eval`) sigue a este: un nombre del Hub o una ruta. */
+  source: DataSource;
   train: string;
   eval: string;
   config: string;
@@ -251,16 +254,29 @@ export interface DataSpec {
   /** Qué ficheros de una carpeta son documentos (un repositorio: código y documentación). Vacío = .txt y .md. */
   extensions: string[];
   repo: GitOrigin | null;
-  /** Lista completa de partes del entrenamiento (varios repositorios, o varios ficheros o carpetas). `train`, `extensions` y `repo`
-   *  son el espejo de la primera. Falta en los borradores y trabajos antiguos: entonces hay una sola parte. */
+  /** Lista completa de partes del entrenamiento (conjuntos del Hub, ficheros o carpetas de este equipo y repositorios, mezclados).
+   *  `source`, `train`, `extensions` y `repo` (y en el Hub `config` y `split`) son el espejo de la primera. Falta en los
+   *  borradores y trabajos antiguos: entonces hay una sola parte. */
   parts?: DataPart[];
 }
 
-/** Una parte de los datos: una carpeta de repositorio bajada, o un fichero o carpeta de dentro. */
+/** Una parte de los datos: un conjunto del Hub, un fichero o carpeta de este equipo, o una carpeta de repositorio bajada (o
+ *  un fichero o carpeta de dentro). */
 export interface DataPart {
+  /** Falta en los trabajos de antes (solo había repositorios): `git` si trae `repo`, si no `local`. */
+  source?: DataSource;
+  /** Ruta de este equipo, o el conjunto del Hub (`organización/nombre`). */
   train: string;
   extensions: string[];
   repo: GitOrigin | null;
+  /** Hub: configuración y partición. */
+  config?: string;
+  split?: string;
+  /** Como mucho estas filas de esta parte, al azar (vacío: todas). `data.max_rows` es para el total. */
+  max_rows?: number | null;
+  /** OCR: qué hay en las imágenes de esta parte si sus filas no lo dicen (el ejemplo de fórmulas en LaTeX); las demás partes
+   *  siguen `train.ocr_task`. */
+  ocr_task?: "text" | "table" | "formula" | null;
 }
 
 export interface Draft {

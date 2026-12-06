@@ -305,13 +305,14 @@ export interface TimeEstimate {
  * aprovechan peor la GPU. Orientativa: el real puede ser la mitad o el doble.
  */
 export function estimateTime(draft: Draft, params: number | null, stats: DataStats | null, gpu: { name: string | null; memory: number | null; price: number | null },
-  cpu = false): TimeEstimate | null {
+  cpu = false, totalRows: number | null = null): TimeEstimate | null {
   if (!params || !stats || !stats.rows) return null;
   const train = draft.train;
   const tflops = cpu ? 0.4 : gpuTflops(gpu.name, gpu.memory);
   if (!tflops) return null;
   const keep = draft.data.eval ? 1 : 1 - draft.data.eval_fraction;
-  let rows = stats.rows * keep;
+  // `totalRows`: con conjuntos del Hub (que no se revisan), todas las filas; lo de cada fila sale de lo revisado
+  let rows = Math.max(stats.rows, totalRows ?? 0) * keep;
   if (draft.data.max_rows) rows = Math.min(rows, draft.data.max_rows);
   // OCR: además del texto, la imagen (unos cientos de tokens visuales por recorte)
   const perRow = Math.min(stats.tokens_mean, train.max_length) * (train.group_by_length ? 1.1 : 1.35) + (draft.task === "ocr" ? 300 : 0);

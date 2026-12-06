@@ -5,7 +5,7 @@ import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import * as f from "../lib/format";
 import { completeDraft } from "../lib/presets";
-import { dataParts } from "../lib/parts";
+import { dataParts, loadPartPreview, partKey, partRows } from "../lib/parts";
 import type { Draft, JobEvent, JobMeta, Target } from "../lib/types";
 import { LineChart } from "../components/LineChart";
 import { Badge, Leader, Meter, Notice, Panel, Segmented, Spinner, Stat } from "../components/ui";
@@ -24,20 +24,30 @@ async function reuse(meta: JobMeta) {
   const draft = completeDraft({ ...saved, name: nextName(meta.name) }, meta.target as Target);
   const store = useStore.getState();
   store.loadDraft(draft, 4);
-  api.hfModel(draft.model.id).then(store.setModel).catch(() => undefined);
+  // lo que llegue tarde y ya no sea de este borrador (se descartó o se abrió otro) se tira
+  const seq = useStore.getState().draftSeq;
+  const same = () => useStore.getState().draftSeq === seq;
+  api.hfModel(draft.model.id).then((m) => { if (same()) store.setModel(m); }).catch(() => undefined);
   const parts = dataParts(draft.data);
-  if ((draft.data.source === "local" || draft.data.source === "git") && parts.length) {
-    // las filas son la suma de las partes (si alguna no se puede leer o no se sabe, se queda sin estimar)
+  if (parts.length) {
+    // las filas son la suma de las partes, cada una con su tope (si alguna no se puede leer o no se sabe, se queda sin estimar)
     // cada parte se lee por separado: una que falte no impide guardar la muestra de las demás (de ahí sale si se pueden juntar)
-    Promise.allSettled(parts.map((p) => api.previewFile(p.train, 8, draft.task, p.extensions))).then((results) => {
+    // con el tope de filas de cada parte: si se quita («Usar todas») mientras tanto, las filas de aquí ya no valen
+    const signature = (list: typeof parts) => list.map((p) => `${partKey(p)}#${p.max_rows ?? ""}`).join("\n");
+    Promise.allSettled(parts.map((p) => loadPartPreview(p, draft.task))).then((results) => {
       const now = useStore.getState();
-      // si mientras tanto se abrió otra configuración, el resultado se tira
-      if (dataParts(now.draft.data).map((p) => p.train).join("\n") !== parts.map((p) => p.train).join("\n")) return;
-      const ok = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
-      results.forEach((r, i) => { if (r.status === "fulfilled") now.setPartSample(parts[i].train, { columns: r.value.columns, rows: r.value.rows, kind: r.value.kind }); });
-      now.setRows(ok.length === results.length && ok.every((p) => p.total_rows != null) ? ok.reduce((n, p) => n + (p.total_rows ?? 0), 0) : null);
+      // si mientras tanto se descartó o se abrió otra configuración, o cambiaron las partes, el resultado se tira
+      if (!same() || signature(dataParts(now.draft.data)) !== signature(parts)) return;
+      results.forEach((r, i) => { if (r.status === "fulfilled") now.setPartSample(partKey(parts[i]), { columns: r.value.columns, rows: r.value.rows, kind: r.value.kind }); });
+      const totals = results.map((r, i) => (r.status === "fulfilled" ? partRows(parts[i], r.value.total) : null));
+      now.setRows(totals.every((n) => n != null) ? (totals as number[]).reduce((n, m) => n + m, 0) : null);
     });
-    api.dataStats(parts.map((p) => ({ path: p.train, extensions: p.extensions })), draft.task, draft.data.columns).then(store.setStats).catch(() => undefined);
+    // la revisión es de lo que no es del Hub
+    const local = parts.filter((p) => p.source !== "hub");
+    const checked = (list: typeof parts) => list.filter((p) => p.source !== "hub").map((p) => `${p.train}|${p.extensions.join(",")}`).join("\n");
+    // la revisión solo vale si siguen siendo los mismos ficheros (si se quitó uno mientras tanto, ya hay otra en marcha)
+    if (local.length) api.dataStats(local.map((p) => ({ path: p.train, extensions: p.extensions })), draft.task, draft.data.columns)
+      .then((r) => { if (same() && checked(dataParts(useStore.getState().draft.data)) === checked(parts)) store.setStats(r); }).catch(() => undefined);
   }
 }
 

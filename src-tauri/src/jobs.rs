@@ -391,37 +391,61 @@ pub struct Upload {
     pub remote: String,
 }
 
-/// Las rutas de entrenamiento del trabajo, en orden (vacías: las que no hay): `data.parts[*].train` o, si no hay
-/// partes, la única `data.train`. Los datos del Hub no tienen.
+/// Origen de una parte de `data.parts`: el suyo (`local`, `hub` o `git`) o, en un trabajo de antes que no lo dice, `git`
+/// si trae `repo` y si no el de `data.source` (el Hub no tenía partes).
+fn part_source<'a>(part: &'a Value, mirror: &'a str) -> &'a str {
+    match part["source"].as_str() {
+        Some(source @ ("local" | "hub" | "git")) => source,
+        _ if part["repo"].is_object() => "git",
+        _ if mirror == "hub" => "local",
+        _ => mirror,
+    }
+}
+
+/// Las rutas de entrenamiento de este equipo, en el orden de las partes: `data.parts[*].train` o, si no hay partes, la
+/// única `data.train`. Las partes del Hub (las baja el servidor) y las vacías quedan como `""`, para que la posición
+/// siga siendo la de `data.parts`. Con `data.source` del Hub, una lista de partes sin origen es de antes y se ignora,
+/// igual que en el motor.
 pub fn parts(job: &Value) -> Vec<String> {
     let data = &job["data"];
-    if data["source"].as_str() == Some("hub") {
-        return vec![];
+    let mirror = data_mirror(data);
+    if let Some(list) = listed_parts(data) {
+        return list.iter().map(|p| if part_source(p, mirror) == "hub" { String::new() } else { p["train"].as_str().unwrap_or("").to_string() }).collect();
     }
-    let list: Vec<String> = data["parts"].as_array().map(|a| a.iter().map(|p| p["train"].as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
-    if !list.is_empty() {
-        return list;
-    }
-    match data["train"].as_str().filter(|s| !s.is_empty()) {
+    match data["train"].as_str().filter(|s| !s.is_empty() && mirror != "hub") {
         Some(train) => vec![train.to_string()],
         None => vec![],
     }
 }
 
+fn data_mirror(data: &Value) -> &str {
+    match data["source"].as_str() {
+        Some(source @ ("local" | "hub" | "git")) => source,
+        _ => "local",
+    }
+}
+
+/// `data.parts` si el motor lo usa (`data_parts` de `data.py`): hay alguna parte con `train` y no es una lista de antes
+/// (con `data.source` del Hub, la primera parte con `train` no dice su origen). Se devuelve la lista entera, con las
+/// partes vacías, para que las posiciones sigan siendo las de `data.parts`. Si no, manda el espejo (`data.train`).
+fn listed_parts(data: &Value) -> Option<&Vec<Value>> {
+    let list = data["parts"].as_array()?;
+    let first = list.iter().find(|p| p["train"].as_str().is_some_and(|t| !t.is_empty()))?;
+    let legacy = data_mirror(data) == "hub" && !matches!(first["source"].as_str(), Some("local" | "hub" | "git"));
+    if legacy { None } else { Some(list) }
+}
+
 /// Lo que hay que subir de los datos del trabajo (los del Hub los baja el servidor). En OCR, un fichero que nombra
 /// imágenes se sube con su carpeta, porque las rutas de las imágenes son relativas a ella. Con una sola parte, va
 /// directamente a `data/`; con varias, la parte `i` va a `data/parts/<i+1>/`. Lo que ya se sube (misma ruta local) se
-/// aprovecha: se sube una sola vez.
+/// aprovecha: se sube una sola vez. La evaluación es del Hub (un nombre, no una ruta) si `data.source` lo es.
 pub fn uploads(job: &Value) -> Vec<Upload> {
     let data = &job["data"];
-    if data["source"].as_str() == Some("hub") {
-        return vec![];
-    }
     let ocr = job["task"].as_str() == Some("ocr");
     let trains = parts(job);
     let several = trains.len() > 1;
     let mut entries: Vec<(Slot, String)> = trains.into_iter().enumerate().map(|(i, t)| (Slot::Part(i), t)).collect();
-    if let Some(eval) = data["eval"].as_str() {
+    if let Some(eval) = data["eval"].as_str().filter(|_| data["source"].as_str() != Some("hub")) {
         entries.push((Slot::Eval, eval.to_string()));
     }
     let mut out: Vec<Upload> = vec![];
@@ -459,7 +483,7 @@ pub fn uploads(job: &Value) -> Vec<Upload> {
 /// `data.parts[i].train` y el espejo `data.train` (el de la primera).
 pub fn remote_job(job: &Value) -> Value {
     let mut out = job.clone();
-    let has_parts = job["data"]["parts"].as_array().is_some_and(|a| !a.is_empty());
+    let has_parts = listed_parts(&job["data"]).is_some();
     for upload in uploads(job) {
         match upload.slot {
             Slot::Eval => out["data"]["eval"] = json!(upload.remote),
@@ -536,13 +560,14 @@ fn image_values(path: &std::path::Path, column: Option<&str>) -> Vec<String> {
 /// estar dentro de su carpeta y con ruta relativa (solo se sube esa carpeta); si no, el servidor no las encontraría y
 /// la máquina alquilada se pagaría para nada.
 pub fn check_remote_images(job: &Value) -> Res<()> {
-    if job["task"].as_str() != Some("ocr") || job["data"]["source"].as_str() == Some("hub") {
+    if job["task"].as_str() != Some("ocr") {
         return Ok(());
     }
     let column = job["data"]["columns"]["image"].as_str();
     let mut errors = vec![];
+    // las partes del Hub no están en este equipo (vienen vacías) ni se suben; la evaluación del Hub tampoco
     let mut paths = parts(job);
-    paths.extend(job["data"]["eval"].as_str().map(String::from));
+    paths.extend(job["data"]["eval"].as_str().filter(|_| job["data"]["source"].as_str() != Some("hub")).map(String::from));
     let mut seen: Vec<&String> = vec![];
     for text in paths.iter().filter(|s| !s.is_empty()) {
         if seen.contains(&text) {
@@ -680,11 +705,54 @@ mod tests {
         let remote = remote_job(&one);
         assert_eq!(remote["data"]["train"], "data/main-aaaaaaa");
         assert_eq!(remote["data"]["parts"][0]["train"], "data/main-aaaaaaa");
-        // hub: las partes se ignoran
+        // hub con una lista de antes (partes sin origen): se ignora, como en el motor
         let hub = json!({"task": "sft", "data": {"source": "hub", "train": "org/datos", "parts": [part(&a), part(&b)]}});
         assert!(uploads(&hub).is_empty());
         assert!(parts(&hub).is_empty());
         assert_eq!(remote_job(&hub), hub);
+        // la primera parte con `train` es la que cuenta: una parte vacía del Hub delante no hace que valga la lista
+        let sourceless = json!({"data": {"source": "hub", "train": "org/a", "parts": [{"source": "hub", "train": ""}, {"train": "/abs/x.jsonl"}]}});
+        assert!(parts(&sourceless).is_empty());
+        // con origen en la primera parte con `train`, la lista vale y las posiciones son las de `data.parts`
+        let sourced = json!({"data": {"source": "hub", "train": "org/a", "parts": [{"source": "hub", "train": ""}, {"source": "local", "train": "/abs/x.jsonl"}]}});
+        assert_eq!(parts(&sourced), ["", "/abs/x.jsonl"]);
+        // todas vacías: manda el espejo, y `remote_job` no toca la lista
+        let empty = json!({"task": "sft", "data": {"source": "local", "train": a, "parts": [{"train": ""}, {"train": ""}]}});
+        assert_eq!(parts(&empty), [a.as_str()]);
+        assert_eq!(remote_job(&empty)["data"]["parts"], empty["data"]["parts"]);
+        let empty_hub = json!({"data": {"source": "hub", "train": "org/a", "parts": [{"train": ""}]}});
+        assert!(parts(&empty_hub).is_empty());
+    }
+
+    #[test]
+    fn hub_parts_stay_where_they_are_and_keep_their_place() {
+        let (a, b) = (abs("/d/uno/charlas.jsonl"), abs("/app/repos/github/org__dos/main-bbbbbbb"));
+        let hub = json!({"source": "hub", "train": "org/charlas", "config": "es", "split": "train", "extensions": [], "repo": null});
+        let local = json!({"source": "local", "train": a, "extensions": [], "repo": null});
+        let git = json!({"source": "git", "train": b, "extensions": ["md"], "repo": {"repo": "org/dos"}});
+        // el Hub primero (espejo del Hub): la evaluación es un nombre del Hub y no se sube
+        let job = json!({"task": "sft", "data": {"source": "hub", "train": "org/charlas", "eval": "org/charlas", "parts": [hub.clone(), local.clone(), git]}});
+        assert_eq!(parts(&job), ["", a.as_str(), b.as_str()]);
+        let plan = uploads(&job);
+        assert_eq!(plan.iter().map(|u| (u.slot, u.dir.clone())).collect::<Vec<_>>(), [(Slot::Part(1), "parts/2".to_string()), (Slot::Part(2), "parts/3".to_string())]);
+        let remote = remote_job(&job);
+        assert_eq!(remote["data"]["parts"][0]["train"], "org/charlas");
+        assert_eq!(remote["data"]["parts"][1]["train"], "data/parts/2/charlas.jsonl");
+        assert_eq!(remote["data"]["parts"][2]["train"], "data/parts/3/main-bbbbbbb");
+        assert_eq!(remote["data"]["train"], "org/charlas"); // el espejo es la del Hub
+        assert_eq!(remote["data"]["eval"], "org/charlas");
+        // el Hub después de un fichero: la evaluación sí es un fichero de este equipo
+        let e = abs("/d/uno/eval.jsonl");
+        let job = json!({"task": "ocr", "data": {"source": "local", "train": a, "eval": e, "parts": [local, hub]}});
+        assert_eq!(parts(&job), [a.as_str(), ""]);
+        let remote = remote_job(&job);
+        assert_eq!(remote["data"]["train"], "data/parts/1/uno/charlas.jsonl");
+        assert_eq!(remote["data"]["parts"][1]["train"], "org/charlas");
+        assert_eq!(remote["data"]["eval"], "data/parts/1/uno/eval.jsonl"); // OCR: la misma carpeta que la parte 1
+        assert!(check_remote_images(&job).is_ok()); // la parte del Hub no se mira (no es de este equipo)
+        // una parte de antes sin origen pero con repositorio es de un repositorio
+        let old = json!({"data": {"source": "local", "train": a, "parts": [{"train": a, "repo": null}, {"train": b, "repo": {"repo": "org/dos"}}]}});
+        assert_eq!(parts(&old).len(), 2);
     }
 
     #[test]

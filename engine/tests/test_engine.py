@@ -503,10 +503,13 @@ def test_several_repositories_are_one_data_set(tmp_path):
     assert len(train) == 2 + 2 and evaluation is None  # sin node_modules ni vendor, y cada parte con sus extensiones
     assert info["parts"] == [{"name": "acme/uno", "rows": 2, "format": "text"}, {"name": "acme/dos", "rows": 2, "format": "text"}]
     assert info["rows_train"] == 4 and info["format"] == "text" and "warnings" not in info
-    # sin partes (o con la lista vacía) hay una sola, la del espejo; y del Hub no hay ninguna
+    # sin partes (o con la lista vacía) hay una sola, la del espejo; con el Hub, una lista de antes (sin origen) se ignora
     old = {"source": "git", "train": str(one), "extensions": ["py"]}
-    assert data_parts(old) == data_parts({**old, "parts": []}) == [{"train": str(one), "extensions": ["py"], "repo": None}]
-    assert data_parts({"source": "hub", "train": "a/b", "parts": [{"train": "x"}]}) == [] and data_parts({}) == []
+    assert data_parts(old) == data_parts({**old, "parts": []}) == [
+        {"source": "git", "train": str(one), "extensions": ["py"], "repo": None, "config": "", "split": "", "max_rows": None, "ocr_task": None}]
+    assert data_parts({"source": "hub", "train": "a/b", "config": "es", "parts": [{"train": "x"}]}) == [
+        {"source": "hub", "train": "a/b", "extensions": [], "repo": None, "config": "es", "split": "train", "max_rows": None, "ocr_task": None}]
+    assert data_parts({}) == []
     train, _, info = prepare(old, "cpt")
     assert len(train) == 2 and "parts" not in info
     assert data_parts(multi_spec([git_part(one, "acme/uno", "src")]))[0]["repo"]["path"] == "src"
@@ -601,13 +604,14 @@ def test_published_job_names_no_repository_host_branch_commit_or_path(tmp_path):
     job = {"name": "t", "task": "cpt", "model": {"id": "x/y"}, "secrets": {"hf": "k"},
            "data": multi_spec([git_part(one, "acme/uno", "src/lib", ["py"]), git_part(two, "acme/dos")], eval=str(one / "e.txt"))}
     published = public_job(job)
-    assert published["data"]["parts"] == [{"train": "lib", "extensions": ["py"]}, {"train": "repositorio", "extensions": []}]
+    assert published["data"]["parts"] == [{"source": "git", "train": "lib", "extensions": ["py"]},
+                                          {"source": "git", "train": "repositorio", "extensions": []}]
     text = json.dumps(published)
     for secret in ("github.com", "acme", "main", "abc1234", "def5678", str(tmp_path).replace("\\", "\\\\"), "secrets", "dev-"):
         assert secret not in text, secret
     assert "repo" not in published["data"] and published["data"]["train"] == "lib"
     local = {"data": {"source": "local", "train": str(one / "datos.jsonl"), "parts": [local_part(one / "a.jsonl")]}}
-    assert public_job(local)["data"]["parts"] == [{"train": "a.jsonl", "extensions": []}]
+    assert public_job(local)["data"]["parts"] == [{"source": "local", "train": "a.jsonl", "extensions": []}]
 
 
 def test_ui_style_explicit_format_keeps_optional_columns_of_later_parts(tmp_path):
@@ -680,3 +684,209 @@ def test_sft_parts_with_extra_turn_keys_and_scored_parts_with_mixed_numbers_comb
         for order in (names, names[::-1]):
             train, _, _ = prepare(multi_spec([local_part(tmp_path / n) for n in order]), task)
             assert len(train) == 5 and train.features[column].dtype == "float64"
+
+
+# ---------------------------------------------------------------------------------------------- Hub, ficheros y repositorios juntos
+
+
+def fake_hub(monkeypatch, sets: dict) -> list:
+    """``datasets.load_dataset`` sin red para los conjuntos «del Hub» de ``sets`` (los ficheros locales, como siempre)."""
+
+    import datasets
+
+    real = datasets.load_dataset
+    calls = []
+
+    def load(path, name=None, *args, split=None, **kwargs):
+        if path in ("json", "csv", "parquet", "text"):
+            return real(path, name, *args, split=split, **kwargs)
+        calls.append((path, name, split))
+        return sets[path]
+
+    monkeypatch.setattr(datasets, "load_dataset", load)
+    return calls
+
+
+def hub_part(name: str, config: str = "", split: str = "train", max_rows: int | None = None) -> dict:
+    return {"source": "hub", "train": name, "config": config, "split": split, "extensions": [], "repo": None, "max_rows": max_rows}
+
+
+def test_hub_datasets_files_and_repositories_in_one_training(tmp_path, monkeypatch):
+    import datasets
+
+    from ket.data import data_parts, prepare, preview
+
+    chats = datasets.Dataset.from_dict({"messages": [[{"role": "user", "content": f"p{i}"}, {"role": "assistant", "content": f"r{i}"}]
+                                                     for i in range(5)]})
+    calls = fake_hub(monkeypatch, {"org/charlas": chats})
+    (tmp_path / "qa.csv").write_text("prompt,completion\nuno,dos\ntres,cuatro\n", encoding="utf-8")
+    spec = {"source": "hub", "train": "org/charlas", "config": "es", "split": "train",
+            "parts": [hub_part("org/charlas", "es", max_rows=3), {**local_part(tmp_path / "qa.csv"), "source": "local"}]}
+    parts = data_parts(spec)
+    assert [(p["source"], p["max_rows"]) for p in parts] == [("hub", 3), ("local", None)]
+    train, _, info = prepare(spec, "sft")
+    assert len(train) == 3 + 2 and calls[-1] == ("org/charlas", "es", "train")  # la parte del Hub, con su tope
+    assert [p["name"] for p in info["parts"]] == ["org/charlas · es", "qa.csv"] and info["format"] == "messages"
+    assert preview(spec, "sft")["rows"] == 3 + 2
+    # el tope de una parte no recorta las demás; el de ``data`` es para el total
+    assert len(prepare({**spec, "max_rows": 4}, "sft")[0]) == 4
+    # una sola parte del Hub en la lista: como un conjunto del Hub de siempre (otra partición)
+    one = {"source": "hub", "train": "org/charlas", "parts": [hub_part("org/charlas", split="validation")]}
+    assert len(prepare(one, "sft")[0]) == 5 and calls[-1] == ("org/charlas", None, "validation")
+    # un repositorio de código con conversaciones del Hub: no se pueden juntar, y se dice cuáles
+    code = repo_folder(tmp_path / "codigo", {"a.md": "# doc\n"})
+    with pytest.raises(ValueError, match="org/charlas"):
+        prepare({"source": "git", "train": str(code), "parts": [git_part(code, "acme/codigo", extensions=["md"]), hub_part("org/charlas")]}, "sft")
+
+
+def test_hub_labels_by_name_and_hub_images_with_image_files(tmp_path, monkeypatch):
+    import datasets
+    from PIL import Image
+
+    from ket.data import prepare
+
+    reviews = datasets.Dataset.from_dict({"text": ["bien", "mal"], "label": [1, 0]},
+                                         features=datasets.Features({"text": datasets.Value("string"),
+                                                                     "label": datasets.ClassLabel(names=["neg", "pos"])}))
+    page = Image.new("RGB", (24, 12), "white")
+    scans = datasets.Dataset.from_dict({"image": [page, page], "text": ["uno", "dos"]},
+                                       features=datasets.Features({"image": datasets.Image(), "text": datasets.Value("string")}))
+    fake_hub(monkeypatch, {"org/opiniones": reviews, "org/escaneos": scans})
+    (tmp_path / "mias.csv").write_text("text,label\nregular,neg\n", encoding="utf-8")
+    train, _, _ = prepare({"source": "hub", "train": "org/opiniones", "parts": [hub_part("org/opiniones"), local_part(tmp_path / "mias.csv")]},
+                          "classification")
+    assert [row["label"] for row in train] == ["pos", "neg", "neg"]  # por su nombre, como en el fichero propio
+    folder = ocr_folder(tmp_path / "lineas", 2)
+    for order in ([hub_part("org/escaneos"), local_part(folder)], [local_part(folder), hub_part("org/escaneos")]):
+        train, _, info = prepare({"source": order[0].get("source", "local"), "train": order[0]["train"], "parts": order}, "ocr")
+        assert len(train) == 4 and isinstance(train.features["image"], datasets.Image)
+        assert all(isinstance(row["image"], Image.Image) for row in train)  # las rutas también se abren como imágenes
+    # lo que hay en las imágenes de una parte (el ejemplo de fórmulas) vale solo para ella; las demás siguen el ajuste
+    formulas = {**hub_part("org/escaneos"), "ocr_task": "formula"}
+    train, _, _ = prepare({"source": "hub", "train": "org/escaneos", "parts": [formulas, local_part(folder)]}, "ocr")
+    assert train["task"] == ["formula", "formula", None, None]
+    train, _, _ = prepare({"source": "hub", "train": "org/escaneos", "parts": [formulas]}, "ocr")
+    assert train["task"] == ["formula", "formula"]
+
+
+def class_label_set(texts, labels, names=("neg", "pos")):
+    import datasets
+
+    return datasets.Dataset.from_dict({"text": texts, "label": labels},
+                                      features=datasets.Features({"text": datasets.Value("string"),
+                                                                  "label": datasets.ClassLabel(names=list(names))}))
+
+
+def test_classification_labels_agree_between_train_and_eval(tmp_path):
+    from ket.data import prepare
+
+    class_label_set(["a", "b", "c", "d"], [0, 1, 0, 1]).to_parquet(str(tmp_path / "train.parquet"))
+    (tmp_path / "eval.csv").write_text("text,label\nx,0\ny,1\n", encoding="utf-8")
+    train, evaluation, _ = prepare({"source": "local", "train": str(tmp_path / "train.parquet"), "eval": str(tmp_path / "eval.csv")},
+                                   "classification")
+    assert {str(v) for v in evaluation["label"]} <= {str(v) for v in train["label"]} and len(evaluation) == 2
+    # al revés: entrenamiento con ClassLabel y evaluación con nombres → todo por nombre
+    (tmp_path / "eval2.csv").write_text("text,label\nx,neg\ny,pos\n", encoding="utf-8")
+    train, evaluation, _ = prepare({"source": "local", "train": str(tmp_path / "train.parquet"), "eval": str(tmp_path / "eval2.csv")},
+                                   "classification")
+    assert set(train["label"]) == {"neg", "pos"} and set(evaluation["label"]) == {"neg", "pos"}
+
+
+def test_hub_class_label_with_numeric_local_labels(tmp_path, monkeypatch):
+    import datasets
+
+    from ket.data import prepare
+
+    fake_hub(monkeypatch, {"org/op": class_label_set(["bien", "mal"], [1, 0])})
+    (tmp_path / "n.csv").write_text("text,label\nregular,0\nmuy,1\n", encoding="utf-8")
+    train, _, _ = prepare({"source": "hub", "train": "org/op", "parts": [hub_part("org/op"), local_part(tmp_path / "n.csv")]},
+                          "classification")
+    assert len({str(v) for v in train["label"]}) == 2
+    # etiquetas enteras sin nombres en el Hub y nombres en un fichero: se avisa
+    plain = datasets.Dataset.from_dict({"text": ["a", "b"], "label": [0, 1]})
+    fake_hub(monkeypatch, {"org/num": plain})
+    (tmp_path / "t.csv").write_text("text,label\nregular,neg\n", encoding="utf-8")
+    _, _, info = prepare({"source": "hub", "train": "org/num", "parts": [hub_part("org/num"), local_part(tmp_path / "t.csv")]},
+                         "classification")
+    assert any("etiquetas" in w for w in info["warnings"])
+
+
+def test_class_labels_with_different_names_never_merge_by_number(tmp_path, monkeypatch):
+    from ket.data import prepare
+
+    sets = {"org/a": class_label_set(["x1", "x2"], [0, 1]), "org/b": class_label_set(["y1", "y2"], [0, 1], ("pos", "neg")),
+            "org/tres": class_label_set(["t1", "t2", "t3"], [0, 1, 2], ("negative", "neutral", "positive")),
+            "org/dos": class_label_set(["d1", "d2"], [0, 1], ("negative", "positive"))}
+    fake_hub(monkeypatch, sets)
+    for first, second, expected in (("org/a", "org/b", ["neg", "pos", "pos", "neg"]),
+                                    ("org/dos", "org/tres", ["negative", "positive", "negative", "neutral", "positive"]),
+                                    ("org/tres", "org/dos", ["negative", "neutral", "positive", "negative", "positive"])):
+        train, _, _ = prepare({"source": "hub", "train": first, "parts": [hub_part(first), hub_part(second)]}, "classification")
+        assert [str(v) for v in train["label"]] == expected
+
+
+def test_class_label_in_other_column_and_numeric_text_labels(tmp_path, monkeypatch):
+    import datasets
+
+    from ket.data import prepare
+
+    # la columna no se llama ``label``: los nombres también casan con los de otra parte
+    sets = {"org/cat": datasets.Dataset.from_dict({"text": ["a", "b"], "category": [1, 0]}, features=datasets.Features(
+        {"text": datasets.Value("string"), "category": datasets.ClassLabel(names=["neg", "pos"])}))}
+    fake_hub(monkeypatch, sets)
+    (tmp_path / "c.csv").write_text("text,category\nregular,neg\n", encoding="utf-8")
+    part = {**hub_part("org/cat")}
+    train, _, info = prepare({"source": "hub", "train": "org/cat", "parts": [part, local_part(tmp_path / "c.csv")]}, "classification")
+    assert [row["label"] for row in train] == ["pos", "neg", "neg"] and not info.get("warnings")
+    # un ClassLabel con una parte de números en texto: se casa por número, no se crean cuatro clases
+    class_label_set(["a", "b"], [0, 1]).to_parquet(str(tmp_path / "p.parquet"))
+    (tmp_path / "n.jsonl").write_text('{"text": "c", "label": "0"}\n{"text": "d", "label": "1"}\n', encoding="utf-8")
+    spec = {"source": "local", "train": str(tmp_path / "p.parquet"), "eval": str(tmp_path / "n.jsonl")}
+    train, evaluation, _ = prepare(spec, "classification")
+    assert set(train["label"]) == {"0", "1"} == set(evaluation["label"])
+    train, _, _ = prepare({"source": "local", "train": str(tmp_path / "p.parquet"),
+                           "parts": [local_part(tmp_path / "p.parquet"), local_part(tmp_path / "n.jsonl")]}, "classification")
+    assert set(train["label"]) == {"0", "1"}
+
+
+def test_class_label_and_integers_keep_names_in_any_order(tmp_path, monkeypatch):
+    from ket.data import prepare
+
+    fake_hub(monkeypatch, {"org/op": class_label_set(["bien", "mal"], [1, 0])})
+    (tmp_path / "n.csv").write_text("text,label\nregular,0\n", encoding="utf-8")
+    (tmp_path / "e.csv").write_text("text,label\nx,pos\n", encoding="utf-8")
+    train, evaluation, _ = prepare({"source": "local", "train": str(tmp_path / "n.csv"), "eval": str(tmp_path / "e.csv"),
+                                    "parts": [local_part(tmp_path / "n.csv"), hub_part("org/op")]}, "classification")
+    assert set(train["label"]) == {"neg", "pos"} and set(evaluation["label"]) == {"pos"}
+
+
+def test_ocr_task_class_label_becomes_names():
+    import datasets
+
+    from ket.data import ocr_columns
+
+    ds = datasets.Dataset.from_dict({"image": ["a.png", "b.png"], "text": ["x", "y"], "kind": [1, 0]},
+                                    features=datasets.Features({"image": datasets.Value("string"), "text": datasets.Value("string"),
+                                                                "kind": datasets.ClassLabel(names=["text", "formula"])}))
+    out = ocr_columns(ds, {"image": "image", "text": "text", "task": "kind"})
+    assert out["task"] == ["formula", "text"]
+
+
+def test_published_job_keeps_hub_names_and_hides_local_and_repository_ones(tmp_path):
+    from ket.export import model_card, public_job
+
+    repo = tmp_path / "main-abc1234"
+    data = {"source": "hub", "train": "org/charlas", "config": "es", "split": "train", "eval": "org/charlas",
+            "parts": [hub_part("org/charlas", "es", max_rows=500), git_part(repo, "acme/privado", "datos/a.jsonl"),
+                      local_part(tmp_path / "secreto" / "b.jsonl")]}
+    job = {"name": "t", "task": "sft", "model": {"id": "x/y"}, "data": data}
+    published = public_job(job)
+    assert published["data"]["parts"] == [
+        {"source": "hub", "train": "org/charlas", "config": "es", "split": "train", "max_rows": 500},
+        {"source": "git", "train": "a.jsonl", "extensions": []},
+        {"source": "local", "train": "b.jsonl", "extensions": []}]
+    text = json.dumps(published)
+    for secret in ("acme", "privado", "abc1234", "secreto", str(tmp_path).replace("\\", "\\\\")):
+        assert secret not in text, secret
+    assert "| Datos | org/charlas, datos propios |" in model_card(job, {}, "adapter")
+    assert "| Datos | datos propios |" in model_card({**job, "data": {"source": "local", "train": "x.jsonl"}}, {}, "adapter")

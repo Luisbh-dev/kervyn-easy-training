@@ -273,6 +273,8 @@ def ocr_columns(ds, mapping: dict[str, str], root: Path | None = None):
     renames = {old: new for old, new in keep.items() if old != new}
     if renames:
         ds = ds.rename_columns(renames)
+    if "task" in ds.column_names:  # ``ClassLabel`` (Hub): el nombre de la tarea, no su número
+        ds = label_names(ds, "task")
     feature = ds.features["image"]
     if root is not None and not isinstance(feature, datasets.Image):
         base = Path(root)
@@ -373,8 +375,78 @@ def normalize(ds, task: str, fmt: str, mapping: dict[str, str], seed: int = 42, 
         return datasets.Dataset.from_dict(rows)
 
     if task == "classification":
-        return ds.map(lambda row: {"text": str(row[mapping["text"]]), "label": row[mapping["label"]]}, remove_columns=ds.column_names)
+        # una columna ``ClassLabel`` se queda como está (``map`` conserva su tipo al llamarse igual): los nombres se
+        # ponen solo cuando hay que casar con otras partes o con la evaluación (``label_names``)
+        import datasets
+
+        # con otro nombre de columna (``category``, ``intent``…) ``map`` no conserva el ``ClassLabel``: se dice a mano
+        features = None
+        origin = ds.features.get(mapping["label"])
+        if isinstance(origin, datasets.ClassLabel):
+            features = datasets.Features({"text": datasets.Value("string"), "label": origin})
+        return ds.map(lambda row: {"text": str(row[mapping["text"]]), "label": row[mapping["label"]]},
+                      remove_columns=ds.column_names, features=features)
     raise ValueError(f"Tarea desconocida: {task}")
+
+
+def is_class_label(ds, column: str) -> bool:
+    import datasets
+
+    return isinstance(ds.features.get(column), datasets.ClassLabel)
+
+
+def is_string_column(ds, column: str) -> bool:
+    import datasets
+
+    feature = ds.features.get(column)
+    return isinstance(feature, datasets.Value) and feature.dtype in ("string", "large_string")
+
+
+def label_names(ds, column: str, by_index: bool = False):
+    """Pasa una columna ``ClassLabel`` a sus nombres (texto); lo que cae fuera de rango se queda como ``str(valor)``.
+    Con ``by_index`` se queda con el número escrito (``"0"``, ``"1"``…), para casar con etiquetas que son números en
+    texto. Si la columna no es ``ClassLabel``, devuelve el conjunto tal cual."""
+
+    import datasets
+
+    feature = ds.features.get(column)
+    if not isinstance(feature, datasets.ClassLabel):
+        return ds
+    names = feature.names
+
+    def convert(row):
+        value = row[column]
+        if by_index:
+            return {column: str(value)}
+        return {column: names[value] if isinstance(value, int) and 0 <= value < len(names) else str(value)}
+
+    # con el tipo dicho: si no, ``map`` conserva el ``ClassLabel`` y vuelve a codificar los nombres como números
+    features = ds.features.copy()
+    features[column] = datasets.Value("string")
+    return ds.map(convert, features=features)
+
+
+def unify_labels(datasets_list: list) -> list:
+    """Clasificación: etiquetas que casen entre conjuntos (partes, o entrenamiento y evaluación).
+
+    - ``ClassLabel`` con nombres distintos entre sí, o junto a etiquetas de texto: todas pasan a nombres. Si el texto
+      son solo números que caben en el ``ClassLabel`` (``"0"``, ``"1"``) y no son nombres suyos, pasan a su número
+      escrito, que es lo que ya casaba antes."""
+
+    classes = [ds for ds in datasets_list if is_class_label(ds, "label")]
+    if not classes:
+        return list(datasets_list)
+    texts = [ds for ds in datasets_list if is_string_column(ds, "label")]
+    different = len({tuple(ds.features["label"].names) for ds in classes}) > 1
+    if not texts and not different:
+        return list(datasets_list)
+    by_index = False
+    if texts:
+        values = {str(value) for ds in texts for value in ds.unique("label")}
+        names = {name for ds in classes for name in ds.features["label"].names}
+        top = max(ds.features["label"].num_classes for ds in classes)
+        by_index = bool(values) and not values & names and all(value.isdigit() and int(value) < top for value in values)
+    return [label_names(ds, "label", by_index) for ds in datasets_list]
 
 
 def with_system(ds, system: str):
@@ -390,8 +462,12 @@ def with_system(ds, system: str):
 
 
 def part_name(part: dict[str, Any]) -> str:
-    """Nombre en llano de una parte, para mensajes: ``repositorio · ruta`` o, sin repositorio, el nombre de la carpeta."""
+    """Nombre en llano de una parte, para mensajes: ``repositorio · ruta``, el conjunto del Hub (con su configuración y
+    su partición si no es ``train``) o, si es una ruta de este equipo, el nombre del fichero o la carpeta."""
 
+    if part.get("source") == "hub":
+        extra = [str(value) for value in (part.get("config"), part.get("split")) if value and value != "train"]
+        return " · ".join([str(part.get("train") or "")] + extra)
     origin = part.get("repo") or {}
     if origin.get("repo"):
         inner = str(origin.get("path") or ".")
@@ -399,30 +475,83 @@ def part_name(part: dict[str, Any]) -> str:
     return Path(str(part.get("train") or "").replace("\\", "/")).name or str(part.get("train") or "")
 
 
-def data_parts(spec: dict[str, Any]) -> list[dict[str, Any]]:
-    """Las partes de los datos de entrenamiento, en orden: ``data.parts`` o, si falta o está vacía, la única parte que
-    forman ``train``/``extensions``/``repo``. Del Hub no hay partes (``[]``)."""
+SOURCES = ("local", "hub", "git")
 
-    if spec.get("source", "local") == "hub":
-        return []
+
+def data_parts(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Las partes de los datos de entrenamiento, en orden, cada una con su origen: ``data.parts`` o, si falta o está
+    vacía, la única que forman ``source``/``train``/``extensions``/``repo`` (y ``config``/``split`` en el Hub).
+
+    Una parte sin ``source`` es de un trabajo de antes: de un repositorio si trae ``repo`` y si no, de este equipo. Antes
+    el Hub no tenía partes y las que hubiera se ignoraban: con ``data.source`` del Hub, una lista sin ``source`` se sigue
+    ignorando. ``max_rows`` de una parte: como mucho esas filas de ella (al azar); el ``max_rows`` de ``data`` es para el
+    total."""
 
     def extensions(value: Any) -> list[str]:
         items = value if isinstance(value, list) else str(value or "").replace(";", ",").split(",")
         return [str(item).strip() for item in items if str(item).strip()]
 
-    parts = []
-    for item in spec.get("parts") or []:
-        if isinstance(item, dict) and item.get("train"):
-            origin = item.get("repo")
-            parts.append({"train": str(item["train"]), "extensions": extensions(item.get("extensions")),
-                          "repo": origin if isinstance(origin, dict) else None})
-    if parts:
-        return parts
+    def one(item: dict[str, Any], fallback: str) -> dict[str, Any]:
+        origin = item.get("repo") if isinstance(item.get("repo"), dict) and item.get("repo") else None
+        source = item.get("source") if item.get("source") in SOURCES else "git" if origin else fallback
+        hub = source == "hub"
+        limit = item.get("max_rows")
+        return {"source": source, "train": str(item["train"]), "extensions": [] if hub else extensions(item.get("extensions")),
+                "repo": origin if source == "git" else None, "config": str(item.get("config") or "") if hub else "",
+                "split": str(item.get("split") or "train") if hub else "",
+                "max_rows": int(limit) if isinstance(limit, (int, float)) and not isinstance(limit, bool) and limit > 0 else None,
+                "ocr_task": item.get("ocr_task") if item.get("ocr_task") in ("text", "table", "formula") else None}
+
+    mirror = spec.get("source") if spec.get("source") in SOURCES else "local"
+    listed = [item for item in spec.get("parts") or [] if isinstance(item, dict) and item.get("train")]
+    legacy = mirror == "hub" and listed and listed[0].get("source") not in SOURCES
+    if listed and not legacy:
+        return [one(item, "local" if mirror == "hub" else mirror) for item in listed]
     if spec.get("train"):
-        origin = spec.get("repo")
-        return [{"train": str(spec["train"]), "extensions": extensions(spec.get("extensions")),
-                 "repo": origin if isinstance(origin, dict) else None}]
+        return [one({**spec, "source": mirror, "max_rows": None, "ocr_task": None}, mirror)]
     return []
+
+
+def with_part_task(ds, part: dict[str, Any]):
+    """OCR: lo que hay en las imágenes de una parte que lo dice (``ocr_task``: el ejemplo de fórmulas en LaTeX, cuyo texto
+    no lo dice) para sus filas sin columna ``task``. Así no cambia lo de las demás partes, que siguen el ajuste."""
+
+    import datasets
+
+    kind = part.get("ocr_task")
+    if not kind:
+        return ds
+    if "task" not in ds.column_names:
+        return ds.add_column("task", [kind] * len(ds))
+    ds = ds.cast_column("task", datasets.Value("string"))
+    return ds.map(lambda row: {"task": row["task"] or kind})
+
+
+def cap(ds, limit: Any, seed: int = 42):
+    """Como mucho ``limit`` filas, al azar (con la semilla); sin tope, todas."""
+
+    if limit and len(ds) > int(limit):
+        return ds.shuffle(seed=seed).select(range(int(limit)))
+    return ds
+
+
+def load_part(part: dict[str, Any], base: Path | None, task: str | None, seed: int = 42):
+    """``datasets.Dataset`` de una parte (de ``data_parts``): del Hub, o un fichero o carpeta de este equipo (o del
+    servidor, ya subido), con su propio tope de filas."""
+
+    if part["source"] == "hub":
+        import datasets
+
+        ds = datasets.load_dataset(part["train"], part.get("config") or None, split=part.get("split") or "train")
+    else:
+        ds = load_local(local_path({"train": part["train"]}, base, "train"), task, part.get("extensions"))
+    return cap(ds, part.get("max_rows"), seed)
+
+
+def part_root(part: dict[str, Any], base: Path | None) -> Path | None:
+    """Carpeta desde la que se leen las rutas relativas de las imágenes de una parte (ninguna en el Hub)."""
+
+    return None if part["source"] == "hub" else data_root({"train": part["train"]}, base, "train")
 
 
 # columnas que hacen falta en cada formato (las que lee ``normalize``)
@@ -518,13 +647,21 @@ def combine_parts(datasets_list: list, names: list[str], formats: list[str], tas
 
         if {"text", "dict"} <= {kind(ds) for ds in parts}:
             parts = [ds.map(plain) if kind(ds) == "dict" else ds for ds in parts]
+        kinds = {kind(ds) for ds in parts}
+        if "image" in kinds and len(kinds) > 1:
+            # un conjunto del Hub trae las imágenes ya como imágenes: las rutas (o ``{path, bytes}``) de las demás partes
+            # pasan a ser imágenes también, que se abren al leerlas
+            parts = [ds.cast_column("image", datasets.Image()) for ds in parts]
     if task == "embeddings" and any("negative" in ds.column_names for ds in parts) and not all("negative" in ds.column_names for ds in parts):
         parts = [ds.remove_columns("negative") if "negative" in ds.column_names else ds for ds in parts]
         warnings.append("Algunas partes traen un negativo por ejemplo y otras no: se ha dejado de usar el negativo en todas.")
     if task == "classification":
-        is_text = [isinstance(ds.features["label"], datasets.Value) and ds.features["label"].dtype in ("string", "large_string") for ds in parts]
+        parts = unify_labels(parts)
+        is_text = [is_string_column(ds, "label") for ds in parts]
         if any(is_text) and not all(is_text):
             parts = [ds if text else ds.cast_column("label", datasets.Value("string")) for ds, text in zip(parts, is_text)]
+            warnings.append("Unas partes traen las etiquetas con número y otras con nombre: se tratan como etiquetas distintas. "
+                            "Usa en todas lo mismo.")
     first = parts[0]
     for index in range(1, len(parts)):
         if set(parts[index].column_names) != set(first.column_names):
@@ -540,6 +677,13 @@ def combine_parts(datasets_list: list, names: list[str], formats: list[str], tas
         # mismo dato numérico con tipos distintos (enteros en una parte, decimales en otra): todo a float64
         if all(numeric(feature) for feature in kinds) and len({feature.dtype for feature in kinds}) > 1:
             target[column] = datasets.Value("float64")
+    if task == "classification":
+        # ``ClassLabel`` junto a enteros (da igual el orden): se queda el ``ClassLabel``, con sus nombres
+        labels = [ds.features["label"] for ds in parts]
+        classes = [feature for feature in labels if isinstance(feature, datasets.ClassLabel)]
+        if classes and all(isinstance(f, datasets.ClassLabel) or (isinstance(f, datasets.Value) and f.dtype.startswith(("int", "uint")))
+                           for f in labels):
+            target["label"] = classes[0]
     aligned = []
     for index, part in enumerate(parts):
         ds = part.select_columns(list(first.column_names))
@@ -556,37 +700,43 @@ def combine_parts(datasets_list: list, names: list[str], formats: list[str], tas
 def prepare(spec: dict[str, Any], task: str, base: Path | None = None, seed: int = 42):
     """Carga, detecta el formato, normaliza y separa la evaluación. Devuelve ``(train, eval, info)``.
 
-    Con varias partes (``data.parts``) cada una se carga, se detecta y se normaliza por su cuenta y luego se unen."""
+    Con varias partes (``data.parts``, de cualquier origen: Hub, ficheros de este equipo o repositorios) cada una se
+    carga, se detecta y se normaliza por su cuenta y luego se unen."""
 
     parts = data_parts(spec)
+    sample_seed = int(spec.get("seed", seed))
     warnings: list[str] = []
     part_info: list[dict[str, Any]] = []
     if len(parts) <= 1:
-        if parts:  # la única parte manda sobre el espejo (train/extensions) por si no coinciden
-            spec = {**spec, "train": parts[0]["train"], "extensions": parts[0]["extensions"]}
-        train = load_dataset_spec(spec, base, "train", task)
-        if train is None or len(train) == 0:
+        if not parts:
+            raise ValueError("No hay datos de entrenamiento")
+        # la única parte manda sobre el espejo (train/extensions) por si no coinciden
+        train = cap(load_part(parts[0], base, task, sample_seed), spec.get("max_rows"), sample_seed)
+        if len(train) == 0:
             raise ValueError("No hay datos de entrenamiento")
         fmt, mapping = choose_format(train, spec, task)
-        train = normalize(train, task, fmt, mapping, seed, data_root(spec, base, "train"))
+        train = normalize(train, task, fmt, mapping, seed, part_root(parts[0], base))
+        if task == "ocr":
+            train = with_part_task(train, parts[0])
     else:
         loaded, names, formats, maps = [], [], [], []
         reference = None
         for index, part in enumerate(parts):
             name = part_name(part)
-            one = {"train": part["train"]}
             try:
-                raw = load_local(local_path(one, base, "train"), task, part["extensions"])
+                raw = load_part(part, base, task, sample_seed)
                 if len(raw) == 0:
                     raise ValueError("no tiene datos")
                 if index == 0:
                     reference = first_format(raw, task)
                 one_fmt, one_map = choose_format(raw, spec, task, reference=reference if index else None)
-                ds = normalize(raw, task, one_fmt, one_map, seed, data_root(one, base, "train"))
+                ds = normalize(raw, task, one_fmt, one_map, seed, part_root(part, base))
+                if task == "ocr":
+                    ds = with_part_task(ds, part)
             except KeyError as exc:
                 raise ValueError(f"Datos de «{name}»: no tienen la columna {exc}. Deja el formato en automático o "
                                  "elige partes del mismo tipo.") from exc
-            except ValueError as exc:
+            except (ValueError, FileNotFoundError) as exc:
                 raise ValueError(f"Datos de «{name}»: {exc}") from exc
             loaded.append(ds)
             names.append(name)
@@ -594,18 +744,20 @@ def prepare(spec: dict[str, Any], task: str, base: Path | None = None, seed: int
             maps.append(one_map)
             part_info.append({"name": name, "rows": len(ds), "format": one_fmt})
         fmt, mapping = formats[0], maps[0]
-        train = combine_parts(loaded, names, formats, task, warnings)
-        limit = spec.get("max_rows")
-        if limit and len(train) > int(limit):
-            train = train.shuffle(seed=int(spec.get("seed", 42))).select(range(int(limit)))
+        train = cap(combine_parts(loaded, names, formats, task, warnings), spec.get("max_rows"), sample_seed)
         if len(train) == 0:
             raise ValueError("No hay datos de entrenamiento")
-    evaluation = load_dataset_spec(spec, base, "eval", task)
+    # el tope de filas de la evaluación también con la semilla del entrenamiento
+    evaluation = load_dataset_spec({**spec, "seed": sample_seed}, base, "eval", task)
     if evaluation is not None:
         if len(evaluation) == 0:
             raise ValueError("Los datos de evaluación están vacíos")
         eval_fmt, eval_map = choose_format(evaluation, spec, task)
         evaluation = normalize(evaluation, task, eval_fmt, eval_map, seed, data_root(spec, base, "eval"))
+        if task == "ocr" and spec.get("source") == "hub":  # otra partición del primer conjunto: lo mismo que él
+            evaluation = with_part_task(evaluation, parts[0])
+        if task == "classification":  # mismas etiquetas a los dos lados: nombres si uno las trae como nombres
+            train, evaluation = unify_labels([train, evaluation])
     else:
         fraction = float(spec.get("eval_fraction", 0.0) or 0.0)
         if fraction > 0 and len(train) >= 20:
@@ -631,15 +783,16 @@ def preview(spec: dict[str, Any], task: str, base: Path | None = None, rows: int
     parts = data_parts(spec)
     listing: list[dict[str, Any]] = []
     total = None
+    if not parts:
+        raise ValueError("No hay datos de entrenamiento")
     if len(parts) > 1:
         raws = []
         for part in parts:
             try:
-                raws.append(load_local(local_path({"train": part["train"]}, base, "train"), task, part["extensions"]))
-            except ValueError as exc:
+                raws.append(load_part(part, base, task))
+            except (ValueError, FileNotFoundError) as exc:
                 raise ValueError(f"Datos de «{part_name(part)}»: {exc}") from exc
         raw = raws[0]
-        root_spec = {"train": parts[0]["train"]}
         reference = first_format(raws[0], task)
         for index, (part, ds) in enumerate(zip(parts, raws)):
             try:
@@ -649,16 +802,11 @@ def preview(spec: dict[str, Any], task: str, base: Path | None = None, rows: int
             listing.append({"name": part_name(part), "rows": len(ds), "format": one})
         total = sum(len(ds) for ds in raws)
     else:
-        if parts:
-            spec = {**spec, "train": parts[0]["train"], "extensions": parts[0]["extensions"]}
-        raw = load_dataset_spec(spec, base, "train", task)
-        root_spec = spec
-    if raw is None:
-        raise ValueError("No hay datos de entrenamiento")
+        raw = cap(load_part(parts[0], base, task), spec.get("max_rows"), int(spec.get("seed", 42)))
     columns = list(raw.column_names)
     fmt, mapping = choose_format(raw, spec, task)
     sample = raw.select(range(min(len(raw), max(rows, 50))))
-    normalized = normalize(sample, task, fmt, mapping, root=data_root(root_spec, base, "train"))
+    normalized = normalize(sample, task, fmt, mapping, root=part_root(parts[0], base))
     out = {"columns": columns, "rows": len(raw) if total is None else total, "format": fmt, "mapping": mapping,
            "raw": [dict(raw[i]) for i in range(min(rows, len(raw)))],
            "normalized": [dict(normalized[i]) for i in range(min(rows, len(normalized)))]}

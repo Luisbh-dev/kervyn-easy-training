@@ -158,17 +158,58 @@ pub async fn dataset_preview(id: &str, config: Option<&str>, split: Option<&str>
         return Err(format!("Vista previa no disponible para «{id}»: {message}"));
     }
     let all = splits["splits"].as_array().cloned().unwrap_or_default();
-    let pick = all.iter().find(|s| config.map_or(true, |c| s["config"] == c) && split.map_or(s["split"] == "train", |p| s["split"] == p))
-        .or_else(|| all.first())
-        .ok_or_else(|| format!("«{id}» no tiene particiones"))?;
-    let (config, split) = (pick["config"].as_str().unwrap_or("default").to_string(), pick["split"].as_str().unwrap_or("train").to_string());
+    let (config, split) = pick_split(&all, config, split).map_err(|m| format!("«{id}»: {m}"))?;
     let rows: Value = http
         .get(format!("{base}/first-rows?dataset={}&config={}&split={}", urlencode(id), urlencode(&config), urlencode(&split)))
         .send().await.map_err(err)?.json().await.map_err(err)?;
     let columns: Vec<Value> = rows["features"].as_array().map(|f| f.iter().map(|c| c["name"].clone()).collect()).unwrap_or_default();
     let sample: Vec<Value> = rows["rows"].as_array().map(|r| r.iter().take(20).map(|row| row["row"].clone()).collect()).unwrap_or_default();
     let configs: Vec<Value> = all.iter().map(|s| serde_json::json!({"config": s["config"], "split": s["split"]})).collect();
-    Ok(serde_json::json!({"columns": columns, "rows": sample, "config": config, "split": split, "splits": configs, "total": Value::Null}))
+    // cuántas filas tiene (para sumar las partes y estimar la duración); si el servidor no lo sabe, sin número. En
+    // conjuntos muy grandes `/size` puede ser parcial: la cifra es orientativa
+    let total = match http.get(format!("{base}/size?dataset={}&config={}", urlencode(id), urlencode(&config))).send().await {
+        Ok(response) => response.json::<Value>().await.ok().and_then(|size| split_rows(&size, &split)),
+        Err(_) => None,
+    };
+    Ok(serde_json::json!({"columns": columns, "rows": sample, "config": config, "split": split, "splits": configs, "total": total}))
+}
+
+/// Elige configuración y partición entre las que da el servidor. Si se pidió una configuración o una partición que no
+/// existe, es un error (no se cae en otra); sin partición pedida, `train` si está y si no la primera.
+fn pick_split(all: &[Value], config: Option<&str>, split: Option<&str>) -> Result<(String, String), String> {
+    let config = config.filter(|c| !c.is_empty());
+    let split = split.filter(|s| !s.is_empty());
+    let name = |s: &Value, key: &str| s[key].as_str().unwrap_or("").to_string();
+    let candidates: Vec<&Value> = all.iter().filter(|s| config.map_or(true, |c| s["config"] == c)).collect();
+    if candidates.is_empty() {
+        return Err(match config {
+            Some(c) if !all.is_empty() => {
+                let mut configs: Vec<String> = vec![];
+                for s in all {
+                    let n = name(s, "config");
+                    if !configs.contains(&n) {
+                        configs.push(n);
+                    }
+                }
+                format!("no tiene la configuración «{c}» (las que hay: {})", configs.join(", "))
+            }
+            _ => "no tiene particiones".to_string(),
+        });
+    }
+    let pick = match split {
+        Some(p) => candidates.iter().find(|s| s["split"] == p).ok_or_else(|| {
+            let splits: Vec<String> = candidates.iter().map(|s| name(s, "split")).collect();
+            format!("no tiene la partición «{p}» (las que hay: {})", splits.join(", "))
+        })?,
+        None => candidates.iter().find(|s| s["split"] == "train").unwrap_or(&candidates[0]),
+    };
+    let config = pick["config"].as_str().unwrap_or("default").to_string();
+    Ok((config, pick["split"].as_str().unwrap_or("train").to_string()))
+}
+
+/// Filas de una partición en la respuesta de `/size` del servidor de vistas previas.
+fn split_rows(size: &Value, split: &str) -> Option<u64> {
+    size["size"]["splits"].as_array()?.iter().find(|s| s["split"] == split)?["num_rows"].as_u64()
 }
 
 pub fn urlencode(text: &str) -> String {
@@ -193,6 +234,30 @@ mod tests {
         assert_eq!(tasks_for(Some("image-text-to-text"), Some("transformers"), &["ocr".to_string()]), vec!["ocr", "sft"]);
         assert_eq!(tasks_for(Some("image-text-to-text"), None, &[]), vec!["sft", "ocr"]);
         assert_eq!(urlencode("Qwen 2/x"), "Qwen%202/x");
+    }
+
+    #[test]
+    fn rows_of_a_split_come_from_the_size_answer() {
+        let size = serde_json::json!({"size": {"splits": [{"config": "es", "split": "train", "num_rows": 11514}, {"config": "es", "split": "test", "num_rows": 2974}]}});
+        assert_eq!(split_rows(&size, "test"), Some(2974));
+        assert_eq!(split_rows(&size, "validation"), None);
+        assert_eq!(split_rows(&serde_json::json!({"error": "no"}), "train"), None);
+    }
+
+    #[test]
+    fn a_requested_config_or_split_is_never_replaced_by_another() {
+        let all: Vec<Value> = [("es", "train"), ("es", "test"), ("en", "validation"), ("en", "test")]
+            .iter().map(|(c, s)| serde_json::json!({"config": c, "split": s})).collect();
+        let pick = |c, s| pick_split(&all, c, s);
+        assert_eq!(pick(None, None), Ok(("es".to_string(), "train".to_string())));
+        assert_eq!(pick(Some("es"), Some("test")), Ok(("es".to_string(), "test".to_string())));
+        assert_eq!(pick(Some("en"), None), Ok(("en".to_string(), "validation".to_string()))); // sin train: la primera de esa configuración
+        assert_eq!(pick(None, Some("validation")), Ok(("en".to_string(), "validation".to_string())));
+        let no_config = pick(Some("fr"), None).unwrap_err();
+        assert!(no_config.contains("«fr»") && no_config.contains("es, en"));
+        let no_split = pick(Some("es"), Some("validation")).unwrap_err();
+        assert!(no_split.contains("«validation»") && no_split.contains("train, test"));
+        assert!(pick_split(&[], None, None).is_err());
     }
 
     #[test]

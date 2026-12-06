@@ -48,8 +48,12 @@ export function ModelStep() {
   const choose = async (id: string) => {
     edit((d) => ({ ...d, model: { ...d.model, id } }));
     setModel(null);
+    const seq = useStore.getState().draftSeq;
+    // si mientras tanto se descartó o se abrió otro borrador, o se eligió otro modelo, lo que llegue se tira
+    const current = () => useStore.getState().draftSeq === seq && useStore.getState().draft.model.id === id;
     try {
       const detail = await api.hfModel(id);
+      if (!current()) return;
       setModel(detail);
       const memory = system?.gpus[0]?.memory_gb ?? null;
       const train = defaultTrain(draft.task, draft.method, detail.params);
@@ -57,7 +61,7 @@ export function ModelStep() {
       edit((d) => ({ ...d, method, train: { ...defaultTrain(d.task, method, detail.params), ocr_task: d.train.ocr_task },
         name: d.name || `${id.split("/").pop()?.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${d.task}` }));
     } catch (e) {
-      setError(String(e));
+      if (current()) setError(String(e));
     }
   };
 

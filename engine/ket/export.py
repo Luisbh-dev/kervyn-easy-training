@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .data import data_parts
+
 TASK_TAGS = {"sft": "text-generation", "cpt": "text-generation", "embeddings": "sentence-similarity",
              "reranker": "text-ranking", "classification": "text-classification", "ocr": "image-to-text"}
 
@@ -30,7 +32,10 @@ def model_card(job: dict[str, Any], summary: dict[str, Any], kind: str) -> str:
     base = job["model"]["id"]
     data = job.get("data") or {}
     train = job.get("train") or {}
-    dataset = data.get("train") if data.get("source") == "hub" else "datos propios"
+    # los conjuntos del Hub por su nombre; lo demás (ficheros de este equipo, repositorios) no se nombra
+    parts = data_parts(data)
+    hub = list(dict.fromkeys(part["train"] for part in parts if part["source"] == "hub"))
+    dataset = ", ".join(hub + (["datos propios"] if any(part["source"] != "hub" for part in parts) else [])) or "datos propios"
     lines = ["---", f"base_model: {base}", f"pipeline_tag: {TASK_TAGS.get(job['task'], 'text-generation')}"]
     if kind == "adapter":
         lines += ["library_name: peft"]
@@ -65,17 +70,17 @@ def public_job(job: dict[str, Any]) -> dict[str, Any]:
 
     published = {k: v for k, v in job.items() if k not in ("secrets",)}
     data = dict(published.get("data") or {})
+
+    def name_of(path: Any) -> str:
+        return Path(str(path).replace("\\", "/")).name
+
+    def inner_name(origin: dict[str, Any]) -> str:
+        # la carpeta bajada se llama «<rama>-<commit>»: tampoco sale; solo el fichero o carpeta usado dentro
+        inner = str(origin.get("path") or ".")
+        return name_of(inner) if inner and inner != "." else "repositorio"
+
     if data.get("source") != "hub":
         git = data.get("source") == "git"
-
-        def name_of(path: Any) -> str:
-            return Path(str(path).replace("\\", "/")).name
-
-        def inner_name(origin: dict[str, Any]) -> str:
-            # la carpeta bajada se llama «<rama>-<commit>»: tampoco sale; solo el fichero o carpeta usado dentro
-            inner = str(origin.get("path") or ".")
-            return name_of(inner) if inner and inner != "." else "repositorio"
-
         origin = data.pop("repo", None) or {}
         for key in ("train", "eval"):
             if isinstance(data.get(key), str) and data[key]:
@@ -83,10 +88,24 @@ def public_job(job: dict[str, Any]) -> dict[str, Any]:
                     data[key] = inner_name(origin) if key == "train" else "repositorio"
                 else:
                     data[key] = name_of(data[key])
-        if isinstance(data.get("parts"), list):
-            data["parts"] = [{"train": inner_name(part.get("repo") or {}) if git else name_of(part.get("train") or ""),
-                              "extensions": list(part.get("extensions") or [])}
-                             for part in data["parts"] if isinstance(part, dict)]
+    else:
+        data.pop("repo", None)
+    original = (job.get("data") or {}).get("parts")
+    if isinstance(original, list) and original:
+        # cada parte según su origen: el conjunto del Hub tal cual; de un repositorio, solo lo usado dentro; de este
+        # equipo, el nombre del fichero o la carpeta
+        listed = []
+        for part in data_parts({**(job.get("data") or {}), "parts": original}):
+            if part["source"] == "hub":
+                item = {"source": "hub", "train": part["train"], "config": part["config"], "split": part["split"]}
+            else:
+                item = {"source": part["source"], "extensions": list(part["extensions"]),
+                        "train": inner_name(part["repo"] or {}) if part["source"] == "git" else name_of(part["train"])}
+            for key in ("max_rows", "ocr_task"):
+                if part[key]:
+                    item[key] = part[key]
+            listed.append(item)
+        data["parts"] = listed
     published["data"] = data
     return published
 

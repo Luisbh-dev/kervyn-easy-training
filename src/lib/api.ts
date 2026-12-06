@@ -34,8 +34,9 @@ export const api = {
   hfKervyn: () => call<ModelSummary[]>("hf_kervyn"),
   hfSearch: (query: string, task: Task | null, limit = 30) => call<ModelSummary[]>("hf_search", { query, task, limit }),
   hfModel: (id: string) => call<ModelDetail>("hf_model", { id }),
+  /** Primeras filas de un conjunto del Hub; `total`: filas de esa partición (null si el servidor de vistas previas no lo sabe). */
   hfDatasetPreview: (id: string, config: string | null, split: string | null) =>
-    call<{ columns: string[]; rows: Record<string, unknown>[]; config: string; split: string; splits: { config: string; split: string }[] }>(
+    call<{ columns: string[]; rows: Record<string, unknown>[]; config: string; split: string; splits: { config: string; split: string }[]; total: number | null }>(
       "hf_dataset_preview", { id, config, split }),
   /** `task` = "ocr": imágenes con su texto (y miniaturas); `extensions`: qué ficheros de una carpeta son documentos. */
   previewFile: (path: string, limit = 8, task: Task | null = null, extensions: string[] | null = null) =>
@@ -116,15 +117,29 @@ export async function requestAttention() {
   if (!(await window.isFocused().catch(() => true))) await window.requestUserAttention(UserAttentionType.Informational).catch(() => undefined);
 }
 
+const DATA_FILES = { name: "Datos", extensions: ["jsonl", "json", "csv", "tsv", "parquet", "txt", "md"] };
+const OCR_FILES = { name: "Datos", extensions: ["jsonl", "json", "csv", "tsv", "parquet"] };
+
 export async function pickFile(directory = false, ocr = false): Promise<string | null> {
   if (!inTauri) return directory ? (ocr ? "/datos/recortes" : "/datos/corpus") : ocr ? "/datos/recortes/etiquetas.jsonl" : "/datos/conversaciones.jsonl";
   const { open } = await import("@tauri-apps/plugin-dialog");
-  const result = await open({
-    multiple: false,
-    directory,
-    filters: directory ? undefined : [{ name: "Datos", extensions: ocr ? ["jsonl", "json", "csv", "tsv", "parquet"] : ["jsonl", "json", "csv", "tsv", "parquet", "txt", "md"] }],
-  });
+  const result = await open({ multiple: false, directory, filters: directory ? undefined : [ocr ? OCR_FILES : DATA_FILES] });
   return typeof result === "string" ? result : null;
+}
+
+let mockPicks = 0;
+
+/** Uno o varios ficheros (o carpetas) de datos de una vez; vacío si se cancela. */
+export async function pickFiles(directory = false, ocr = false): Promise<string[]> {
+  if (!inTauri) {
+    // en el navegador, cada vez otro, para poder probar varias partes
+    const n = mockPicks++;
+    const base = directory ? (ocr ? "/datos/recortes" : "/datos/corpus") : ocr ? "/datos/recortes/etiquetas" : "/datos/conversaciones";
+    return [n ? `${base}-${n + 1}${directory ? "" : ".jsonl"}` : `${base}${directory ? "" : ".jsonl"}`];
+  }
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const result = await open({ multiple: true, directory, filters: directory ? undefined : [ocr ? OCR_FILES : DATA_FILES] });
+  return Array.isArray(result) ? result : typeof result === "string" ? [result] : [];
 }
 
 /** Una imagen o un PDF (para probar un OCR). */
@@ -332,10 +347,11 @@ function mock(cmd: string, args?: Record<string, unknown>): unknown {
     case "hf_dataset_preview": {
       const config = String(args?.config || "default");
       const labeled = String(args?.id).includes("Classification") || String(args?.id).includes("imdb");
+      const split = String(args?.split || "train");
       return labeled
-        ? { columns: ["text", "label"], config, split: "train", splits: [{ config, split: "train" }],
+        ? { columns: ["text", "label"], config, split, splits: [{ config, split: "train" }], total: 11_514,
             rows: [{ text: "pon una alarma a las siete", label: "alarm_set" }, { text: "¿qué tiempo hará mañana?", label: "weather_query" }] }
-        : { columns: ["instruction", "input", "output"], config, split: "train", splits: [{ config, split: "train" }],
+        : { columns: ["instruction", "input", "output"], config, split, splits: [{ config, split: "train" }], total: 51_942,
             rows: [{ instruction: "Resume el texto", input: "El BOE publica hoy…", output: "Resumen: …" }] };
     }
     case "runpod_gpus":

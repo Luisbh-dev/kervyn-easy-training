@@ -38,7 +38,7 @@ interface State {
   rows: number | null;
   /** Revisión del fichero de datos local elegido (null: sin revisar, o datos del Hub). */
   stats: DataStats | null;
-  /** Columnas y primera fila de la vista previa de cada parte (por su ruta): de ahí sale si las partes se pueden juntar. */
+  /** Columnas y primera fila de la vista previa de cada parte (por su clave, `partKey`): de ahí sale si las partes se pueden juntar. */
   partSamples: Record<string, PartSample>;
   setPartSample: (path: string, sample: PartSample | null) => void;
   system: SystemInfo | null;
@@ -54,6 +54,8 @@ interface State {
   openRun: (id: string) => void;
   setStep: (step: number) => void;
   edit: (change: (draft: Draft) => Draft) => void;
+  /** Cambia cada vez que se descarta o se carga otro borrador: lo que se pidió antes de eso ya no es de este borrador. */
+  draftSeq: number;
   resetDraft: () => void;
   setPreset: (preset: Preset) => void;
   setModel: (model: ModelDetail | null) => void;
@@ -83,6 +85,7 @@ export const useStore = create<State>((set, get) => ({
   rows: null,
   stats: null,
   partSamples: {},
+  draftSeq: 0,
   setPartSample: (path, sample) => set((state) => {
     if (!sample) { const { [path]: _gone, ...rest } = state.partSamples; return { partSamples: rest }; }
     return { partSamples: { ...state.partSamples, [path]: sample } };
@@ -100,8 +103,8 @@ export const useStore = create<State>((set, get) => ({
   openRun: (id) => set({ page: "run", runId: id }),
   setStep: (step) => set({ step }),
   edit: (change) => set((state) => ({ draft: change(state.draft) })),
-  resetDraft: () => set({ draft: newDraft(targetFor(get().defaultEnv, get().envs)), model: null, rows: null, stats: null, partSamples: {}, step: 0, preset: "balanced" }),
-  loadDraft: (draft, step) => set({ draft, step, model: null, rows: null, stats: null, partSamples: {}, preset: "balanced", page: "new" }),
+  resetDraft: () => set((state) => ({ draftSeq: state.draftSeq + 1, draft: newDraft(targetFor(get().defaultEnv, get().envs)), model: null, rows: null, stats: null, partSamples: {}, step: 0, preset: "balanced" })),
+  loadDraft: (draft, step) => set((state) => ({ draftSeq: state.draftSeq + 1, draft, step, model: null, rows: null, stats: null, partSamples: {}, preset: "balanced", page: "new" })),
   setPreset: (preset) => set({ preset }),
   setModel: (model) => set({ model }),
   setRows: (rows) => set({ rows }),
