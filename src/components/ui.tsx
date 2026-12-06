@@ -1,7 +1,7 @@
 // Piezas de la interfaz con la marca de Kervyn.
 
 import { useId, type ReactNode } from "react";
-import { AlertTriangle, CheckCircle2, Info, Loader2, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Info, Loader2, XCircle, type LucideIcon } from "lucide-react";
 
 /** El chip de kervyn.ai: patillas y la K calada, con el degradado del verde de kervyn-dev al azul de kervyn-data. */
 export function Logo({ size = 30, light = false }: { size?: number; light?: boolean }) {
@@ -74,13 +74,17 @@ export function Toggle({ checked, onChange, children, disabled }: { checked: boo
   );
 }
 
-export function Segmented<T extends string>({ value, options, onChange }: { value: T; options: { value: T; label: ReactNode }[]; onChange: (v: T) => void }) {
+/** Botones de elección única. `icon` (opcional) va delante del texto de cada opción. */
+export function Segmented<T extends string>({ value, options, onChange }: {
+  value: T; options: { value: T; label: ReactNode; icon?: LucideIcon }[]; onChange: (v: T) => void;
+}) {
   return (
     <div className="segmented" role="radiogroup">
-      {options.map((option) => (
-        <button key={option.value} type="button" role="radio" aria-checked={value === option.value} className={value === option.value ? "on" : ""}
-          onClick={() => onChange(option.value)}>
-          {option.label}
+      {options.map(({ value: option, label, icon: Icon }) => (
+        <button key={option} type="button" role="radio" aria-checked={value === option} className={value === option ? "on" : ""}
+          onClick={() => onChange(option)}>
+          {Icon && <Icon size={14} aria-hidden="true" />}
+          {label}
         </button>
       ))}
     </div>

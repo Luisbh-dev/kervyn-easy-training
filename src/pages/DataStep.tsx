@@ -410,7 +410,8 @@ export function DataStep() {
                 </div>
               )}
               <Segmented value={addFrom} onChange={(v) => { setAddFrom(v); setDup(false); setError(null); }}
-                options={[{ value: "local", label: t("data.local") }, { value: "hub", label: t("data.hub") }, { value: "git", label: t("data.git") }]} />
+                options={[{ value: "local", label: t("data.local"), icon: ICONS.local }, { value: "hub", label: t("data.hub"), icon: ICONS.hub },
+                  { value: "git", label: t("data.git"), icon: ICONS.git }]} />
               {addFrom === "local" && (
                 <div className="row wrap">
                   {ocr ? (

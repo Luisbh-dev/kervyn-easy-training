@@ -183,9 +183,14 @@ textarea.input { padding: 9px 11px; resize: vertical; min-height: 88px; }
 .toggle.disabled { cursor: not-allowed; opacity: 0.6; }
 .toggle.disabled input { cursor: not-allowed; }
 .segmented { display: inline-flex; border: 1.5px solid var(--ink); border-radius: var(--radius-btn); }
-.segmented button { border: 0; border-right: 1px solid var(--rule); background: transparent; padding: 6px 13px; cursor: pointer; color: var(--muted); font-family: var(--mono); font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.segmented button {
+  display: inline-flex; align-items: center; gap: 7px; border: 0; border-right: 1px solid var(--rule); background: transparent; padding: 6px 13px;
+  cursor: pointer; color: var(--muted); font-family: var(--mono); font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+  transition: color 0.12s, background 0.12s;
+}
+.segmented button svg { flex: none; }
 .segmented button:last-child { border-right: 0; }
-.segmented button:hover { color: var(--ink); }
+.segmented button:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .segmented button.on { background: var(--ink); color: var(--paper); }
 .range { display: flex; align-items: center; gap: 10px; }
 .range input[type="range"] { flex: 1; accent-color: var(--accent); }
