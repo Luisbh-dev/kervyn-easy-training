@@ -161,7 +161,14 @@ pub async fn run_remote(app: AppHandle, id: String, ssh: Ssh) -> Res<()> {
     let dir = job_dir(&app, &id)?;
     let remote = remote_dir(&id);
     note(&app, &id, "stage", json!({"stage": "uploading", "detail": format!("{}@{}", ssh.user, ssh.host)}));
-    let made = ssh.exec(&format!("mkdir -p {remote}/engine {remote}/data/eval {remote}/output && echo ok")).await?;
+    let job = read_json(&dir.join("job.json"))?;
+    let plan = crate::jobs::uploads(&job);
+    // las carpetas de destino (`data/parts/2`…) tienen que existir antes de copiar
+    let mut folders = String::new();
+    for upload in plan.iter().filter(|u| !u.dir.is_empty()) {
+        folders.push_str(&format!(" {remote}/data/{}", upload.dir));
+    }
+    let made = ssh.exec(&format!("mkdir -p {remote}/engine {remote}/data/eval {remote}/output{folders} && echo ok")).await?;
     if made.code != 0 {
         return Err(friendly_ssh_error(&made.stderr));
     }
@@ -170,12 +177,11 @@ pub async fn run_remote(app: AppHandle, id: String, ssh: Ssh) -> Res<()> {
     let requirements = engine.join("requirements.txt");
     let bootstrap = engine.join("bootstrap.sh");
     ssh.upload(&[ket.as_path(), requirements.as_path(), bootstrap.as_path()], &format!("{remote}/engine/")).await?;
-    let job = read_json(&dir.join("job.json"))?;
     let staged = dir.join("job.remote.json");
     std::fs::write(&staged, serde_json::to_string_pretty(&remote_job(&job)).map_err(err)?).map_err(err)?;
     ssh.upload(&[staged.as_path()], &format!("{remote}/job.json")).await?;
     let mut sent: Vec<PathBuf> = vec![];
-    for upload in crate::jobs::uploads(&job) {
+    for upload in plan {
         if sent.contains(&upload.local) {
             continue; // entrenamiento y evaluación en la misma carpeta (OCR): se sube una vez
         }

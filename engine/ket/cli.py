@@ -69,6 +69,8 @@ def cmd_train(args) -> int:
         events.stage("loading_data")
         seed = int((job.get("train") or {}).get("seed", 42))
         train_ds, eval_ds, info = prepare(job["data"], job["task"], job_path.parent, seed)
+        for warning in info.pop("warnings", []):
+            events.log(warning, "warn")
         events.emit("data", **info)
         if job["task"] in ("sft", "cpt"):
             from .causal import train

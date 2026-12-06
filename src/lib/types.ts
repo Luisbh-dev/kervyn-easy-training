@@ -251,6 +251,16 @@ export interface DataSpec {
   /** Qué ficheros de una carpeta son documentos (un repositorio: código y documentación). Vacío = .txt y .md. */
   extensions: string[];
   repo: GitOrigin | null;
+  /** Lista completa de partes del entrenamiento (varios repositorios, o varios ficheros o carpetas). `train`, `extensions` y `repo`
+   *  son el espejo de la primera. Falta en los borradores y trabajos antiguos: entonces hay una sola parte. */
+  parts?: DataPart[];
+}
+
+/** Una parte de los datos: una carpeta de repositorio bajada, o un fichero o carpeta de dentro. */
+export interface DataPart {
+  train: string;
+  extensions: string[];
+  repo: GitOrigin | null;
 }
 
 export interface Draft {

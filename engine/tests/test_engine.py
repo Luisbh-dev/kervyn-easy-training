@@ -463,3 +463,220 @@ def test_image_paths_with_backslashes_and_path_objects_and_odd_pixels(tmp_path):
     Image.fromarray(scan).save(tmp_path / "scan.tiff")
     values = np.asarray(open_image(str(tmp_path / "scan.tiff")).convert("L"))
     assert values[2, 2] < 20 and values[0, 0] > 200
+
+
+# ---------------------------------------------------------------------------------------------- varias partes
+
+
+def repo_folder(path: Path, files: dict[str, str]) -> Path:
+    for name, text in files.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(text, encoding="utf-8")
+    return path
+
+
+def git_origin(name: str, inner: str = ".") -> dict:
+    return {"provider": "github", "host": "github.com", "repo": name, "branch": "main", "commit": "abc1234", "path": inner}
+
+
+def git_part(path: Path, name: str, inner: str = ".", extensions: list[str] | None = None) -> dict:
+    return {"train": str(path), "extensions": extensions or [], "repo": git_origin(name, inner)}
+
+
+def local_part(path: Path, extensions: list[str] | None = None) -> dict:
+    return {"train": str(path), "extensions": extensions or [], "repo": None}
+
+
+def multi_spec(parts: list[dict], **extra) -> dict:
+    first = parts[0]
+    return {"source": "git", "train": first["train"], "extensions": first["extensions"], "repo": first["repo"], "parts": parts, **extra}
+
+
+def test_several_repositories_are_one_data_set(tmp_path):
+    from ket.data import data_parts, prepare
+
+    one = repo_folder(tmp_path / "uno", {"a.py": "x = 1\n", "b.py": "y = 2\n", "node_modules/z/i.py": "no\n", "README.md": "# uno\n"})
+    two = repo_folder(tmp_path / "dos", {"c.md": "# c\n", "src/d.js": "d()\n", "vendor/e.js": "no\n", "f.py": "no\n"})
+    spec = multi_spec([git_part(one, "acme/uno", extensions=["py"]), git_part(two, "acme/dos", extensions=["md", "js"])])
+    assert [part["train"] for part in data_parts(spec)] == [str(one), str(two)]
+    train, evaluation, info = prepare(spec, "cpt")
+    assert len(train) == 2 + 2 and evaluation is None  # sin node_modules ni vendor, y cada parte con sus extensiones
+    assert info["parts"] == [{"name": "acme/uno", "rows": 2, "format": "text"}, {"name": "acme/dos", "rows": 2, "format": "text"}]
+    assert info["rows_train"] == 4 and info["format"] == "text" and "warnings" not in info
+    # sin partes (o con la lista vacía) hay una sola, la del espejo; y del Hub no hay ninguna
+    old = {"source": "git", "train": str(one), "extensions": ["py"]}
+    assert data_parts(old) == data_parts({**old, "parts": []}) == [{"train": str(one), "extensions": ["py"], "repo": None}]
+    assert data_parts({"source": "hub", "train": "a/b", "parts": [{"train": "x"}]}) == [] and data_parts({}) == []
+    train, _, info = prepare(old, "cpt")
+    assert len(train) == 2 and "parts" not in info
+    assert data_parts(multi_spec([git_part(one, "acme/uno", "src")]))[0]["repo"]["path"] == "src"
+
+
+def test_chat_parts_are_aligned_and_text_with_chat_is_refused(tmp_path):
+    from ket.data import prepare
+
+    chat = write_jsonl(tmp_path / "chat.jsonl", [{"messages": [{"role": "user", "content": "hola"}, {"role": "assistant", "content": "qué tal"}]}] * 3)
+    (tmp_path / "qa.csv").write_text("prompt,completion\nuno,dos\ntres,cuatro\n", encoding="utf-8")
+    train, _, info = prepare(multi_spec([local_part(chat), local_part(tmp_path / "qa.csv")]), "sft")
+    assert len(train) == 5 and train.column_names == ["messages"] and train[4]["messages"][1]["content"] == "cuatro"
+    assert [p["format"] for p in info["parts"]] == ["messages", "prompt_completion"]
+    code = repo_folder(tmp_path / "codigo", {"a.md": "# doc\n"})
+    chats = {"train": str(chat), "extensions": [], "repo": git_origin("acme/charlas")}
+    with pytest.raises(ValueError) as error:
+        prepare(multi_spec([git_part(code, "acme/codigo", extensions=["md"]), chats]), "sft")
+    message = str(error.value)
+    assert "acme/codigo" in message and "acme/charlas" in message and "cpt" in message
+
+
+def test_ocr_parts_fill_missing_task_and_columns_rule_applies_per_part(tmp_path):
+    from ket.data import prepare
+
+    one = ocr_folder(tmp_path / "uno", 3)
+    two = ocr_folder(tmp_path / "dos", 2)
+    for path in two.glob("*.gt.txt"):
+        path.unlink()
+    write_jsonl(two / "metadata.jsonl", [{"file_name": f"linea-{i:02d}.png", "text": f"Linea {i}", "task": "table" if i else "text"} for i in range(2)])
+    train, _, info = prepare(multi_spec([local_part(one), local_part(two)]), "ocr")
+    assert len(train) == 5 and train.column_names == ["image", "text", "task"]
+    assert [row["task"] for row in train] == [None, None, None, "text", "table"]
+    assert Path(train[3]["image"]) == two / "linea-00.png"
+    # columnas indicadas a mano: valen donde existen todas; la otra parte se detecta sola
+    write_jsonl(tmp_path / "a.jsonl", [{"q": "uno", "a": "dos"}, {"q": "tres", "a": "cuatro"}])
+    (tmp_path / "b.csv").write_text("question,answer\ncinco,seis\n", encoding="utf-8")
+    spec = multi_spec([local_part(tmp_path / "a.jsonl"), local_part(tmp_path / "b.csv")],
+                      format="prompt_completion", columns={"prompt": "q", "completion": "a"})
+    train, _, info = prepare(spec, "sft")
+    assert len(train) == 3 and info["columns"] == {"prompt": "q", "completion": "a"}
+    assert [m["messages"][0]["content"] for m in train] == ["uno", "tres", "cinco"]
+
+
+def test_embedding_negatives_are_dropped_with_a_warning_and_labels_become_text(tmp_path):
+    from ket.data import prepare
+
+    (tmp_path / "t.csv").write_text("anchor,positive,negative\na,b,c\nd,e,f\n", encoding="utf-8")
+    (tmp_path / "p.csv").write_text("anchor,positive\ng,h\n", encoding="utf-8")
+    train, _, info = prepare(multi_spec([local_part(tmp_path / "t.csv"), local_part(tmp_path / "p.csv")]), "embeddings")
+    assert train.column_names == ["anchor", "positive"] and len(train) == 3 and len(info["warnings"]) == 1
+    (tmp_path / "s.csv").write_text("anchor,positive,label\na,b,1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="scored_pairs"):
+        prepare(multi_spec([local_part(tmp_path / "s.csv"), local_part(tmp_path / "p.csv")]), "embeddings")
+    (tmp_path / "n.csv").write_text("text,label\nhola,1\nadios,0\n", encoding="utf-8")
+    (tmp_path / "w.csv").write_text("text,label\nhey,pos\n", encoding="utf-8")
+    train, _, _ = prepare(multi_spec([local_part(tmp_path / "n.csv"), local_part(tmp_path / "w.csv")]), "classification")
+    assert [row["label"] for row in train] == ["1", "0", "pos"]
+
+
+def test_max_rows_applies_to_the_combined_parts_and_preview_lists_them(tmp_path):
+    from ket.data import prepare, preview
+
+    one = repo_folder(tmp_path / "uno", {f"{i}.md": f"doc {i}\n" for i in range(5)})
+    two = repo_folder(tmp_path / "dos", {f"{i}.md": f"otro {i}\n" for i in range(5)})
+    parts = [local_part(one, ["md"]), local_part(two, ["md"])]
+    train, _, info = prepare(multi_spec(parts, max_rows=4), "cpt")
+    assert len(train) == 4 and info["rows_train"] == 4 and [p["rows"] for p in info["parts"]] == [5, 5]
+    view = preview(multi_spec(parts), "cpt")
+    assert view["rows"] == 10 and view["format"] == "text" and [p["rows"] for p in view["parts"]] == [5, 5]
+    assert len(prepare(multi_spec(parts[:1], max_rows=3), "cpt")[0]) == 3  # una sola parte: como siempre
+
+
+def test_warnings_are_logged_not_sent_in_the_data_event(tmp_path):
+    (tmp_path / "t.csv").write_text("anchor,positive,negative\na,b,c\nd,e,f\n", encoding="utf-8")
+    (tmp_path / "p.csv").write_text("anchor,positive\ng,h\n", encoding="utf-8")
+    job = {"task": "embeddings", "model": {"id": str(tmp_path / "no-existe")},
+           "data": multi_spec([local_part(tmp_path / "t.csv"), local_part(tmp_path / "p.csv")])}
+    (tmp_path / "job.json").write_text(json.dumps(job), encoding="utf-8")
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):  # falla después de los datos (el modelo no existe): solo importan esos eventos
+        cli.cmd_train(SimpleNamespace(job=str(tmp_path / "job.json"), events=None, out=str(tmp_path / "output"), no_stdout=False))
+    events = [json.loads(line) for line in buffer.getvalue().splitlines() if line.strip()]
+    data = next(event for event in events if event["type"] == "data")
+    assert "warnings" not in data and len(data["parts"]) == 2
+    assert any(event["type"] == "log" and event.get("level") == "warn" and "negativo" in event["message"] for event in events)
+
+
+def test_published_job_names_no_repository_host_branch_commit_or_path(tmp_path):
+    from ket.export import public_job
+
+    one, two = tmp_path / "main-abc1234", tmp_path / "dev-def5678"
+    job = {"name": "t", "task": "cpt", "model": {"id": "x/y"}, "secrets": {"hf": "k"},
+           "data": multi_spec([git_part(one, "acme/uno", "src/lib", ["py"]), git_part(two, "acme/dos")], eval=str(one / "e.txt"))}
+    published = public_job(job)
+    assert published["data"]["parts"] == [{"train": "lib", "extensions": ["py"]}, {"train": "repositorio", "extensions": []}]
+    text = json.dumps(published)
+    for secret in ("github.com", "acme", "main", "abc1234", "def5678", str(tmp_path).replace("\\", "\\\\"), "secrets", "dev-"):
+        assert secret not in text, secret
+    assert "repo" not in published["data"] and published["data"]["train"] == "lib"
+    local = {"data": {"source": "local", "train": str(one / "datos.jsonl"), "parts": [local_part(one / "a.jsonl")]}}
+    assert public_job(local)["data"]["parts"] == [{"train": "a.jsonl", "extensions": []}]
+
+
+def test_ui_style_explicit_format_keeps_optional_columns_of_later_parts(tmp_path):
+    from ket.data import prepare
+
+    # alpaca: la segunda parte trae ``input`` aunque la primera no
+    (tmp_path / "al1.csv").write_text("instruction,output\ndi,hola\n", encoding="utf-8")
+    (tmp_path / "al2.csv").write_text("instruction,input,output\ntraduce,hola,hello\n", encoding="utf-8")
+    spec = multi_spec([local_part(tmp_path / "al1.csv"), local_part(tmp_path / "al2.csv")],
+                      format="alpaca", columns={"instruction": "instruction", "output": "output"})
+    train, _, _ = prepare(spec, "sft")
+    assert train[1]["messages"][0]["content"] == "traduce\n\nhola"
+    # prompt/completion con ``system`` en la segunda
+    (tmp_path / "pc1.csv").write_text("prompt,completion\nuno,dos\n", encoding="utf-8")
+    (tmp_path / "pc2.csv").write_text("prompt,completion,system\ntres,cuatro,sé breve\n", encoding="utf-8")
+    spec = multi_spec([local_part(tmp_path / "pc1.csv"), local_part(tmp_path / "pc2.csv")],
+                      format="prompt_completion", columns={"prompt": "prompt", "completion": "completion"})
+    train, _, _ = prepare(spec, "sft")
+    assert train[1]["messages"][0] == {"role": "system", "content": "sé breve"} and len(train[0]["messages"]) == 2
+    # OCR: la segunda carpeta trae ``task``
+    one = ocr_folder(tmp_path / "uno", 2)
+    two = ocr_folder(tmp_path / "dos", 2)
+    for path in two.glob("*.gt.txt"):
+        path.unlink()
+    write_jsonl(two / "metadata.jsonl", [{"file_name": f"linea-{i:02d}.png", "text": f"L{i}", "task": "table"} for i in range(2)])
+    spec = multi_spec([local_part(one), local_part(two)], format="image_text", columns={"image": "image", "text": "text"})
+    train, _, _ = prepare(spec, "ocr")
+    assert [row["task"] for row in train] == [None, None, "table", "table"]
+
+
+def test_ui_style_explicit_format_refuses_or_warns_for_different_parts(tmp_path):
+    from ket.data import prepare
+
+    write_jsonl(tmp_path / "a.jsonl", [{"anchor": "a", "positive": "b"}])
+    write_jsonl(tmp_path / "b.jsonl", [{"anchor": "c", "positive": "d", "score": 0.9}])
+    write_jsonl(tmp_path / "c.jsonl", [{"anchor": "e", "positive": "f", "negative": "g"}])
+    pairs = {"format": "pairs", "columns": {"anchor": "anchor", "positive": "positive"}}
+    with pytest.raises(ValueError) as error:
+        prepare(multi_spec([local_part(tmp_path / "a.jsonl"), local_part(tmp_path / "b.jsonl")], **pairs), "embeddings")
+    assert "a.jsonl" in str(error.value) and "b.jsonl" in str(error.value)
+    train, _, info = prepare(multi_spec([local_part(tmp_path / "a.jsonl"), local_part(tmp_path / "c.jsonl")], **pairs), "embeddings")
+    assert train.column_names == ["anchor", "positive"] and len(train) == 2 and len(info["warnings"]) == 1
+
+
+def test_format_chosen_by_hand_without_columns_falls_back_to_detection(tmp_path):
+    from ket.data import prepare
+
+    chat = write_jsonl(tmp_path / "chat.jsonl", [{"messages": [{"role": "user", "content": "hola"}, {"role": "assistant", "content": "ey"}]}])
+    (tmp_path / "qa.csv").write_text("prompt,completion\nuno,dos\n", encoding="utf-8")
+    spec = multi_spec([local_part(chat), local_part(tmp_path / "qa.csv")], format="messages", columns={})
+    train, _, info = prepare(spec, "sft")
+    assert len(train) == 2 and info["parts"][1]["format"] == "prompt_completion"
+
+
+def test_sft_parts_with_extra_turn_keys_and_scored_parts_with_mixed_numbers_combine(tmp_path):
+    from ket.data import prepare
+
+    (tmp_path / "qa.csv").write_text("prompt,completion\nuno,dos\ntres,cuatro\n", encoding="utf-8")
+    weighted = write_jsonl(tmp_path / "w.jsonl", [{"messages": [{"role": "user", "content": "a", "weight": 0},
+                                                                {"role": "assistant", "content": "b", "weight": 1}]}] * 2
+                           + [{"messages": [{"role": "user", "content": "c"}, {"role": "assistant", "content": "d", "weight": 1}]}])
+    for order in ([tmp_path / "qa.csv", weighted], [weighted, tmp_path / "qa.csv"]):
+        train, _, _ = prepare(multi_spec([local_part(p) for p in order]), "sft")
+        assert len(train) == 5 and all(set(turn) == {"role", "content"} for row in train for turn in row["messages"])
+    (tmp_path / "s1.csv").write_text("sentence1,sentence2,score\na,b,1\nc,d,0\n", encoding="utf-8")
+    (tmp_path / "s2.csv").write_text("sentence1,sentence2,score\ne,f,0.7\ng,h,0.2\ni,j,0.5\n", encoding="utf-8")
+    (tmp_path / "r1.csv").write_text("query,passage,label\na,b,1\nc,d,0\n", encoding="utf-8")
+    (tmp_path / "r2.csv").write_text("query,passage,label\ne,f,0.7\ng,h,0.2\ni,j,0.5\n", encoding="utf-8")
+    for task, column, names in (("embeddings", "score", ("s1.csv", "s2.csv")), ("reranker", "label", ("r1.csv", "r2.csv"))):
+        for order in (names, names[::-1]):
+            train, _, _ = prepare(multi_spec([local_part(tmp_path / n) for n in order]), task)
+            assert len(train) == 5 and train.features[column].dtype == "float64"

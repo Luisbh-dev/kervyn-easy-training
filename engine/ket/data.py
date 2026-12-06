@@ -324,20 +324,32 @@ def normalize(ds, task: str, fmt: str, mapping: dict[str, str], seed: int = 42, 
                              {"role": "assistant", "content": str(row[mapping["completion"]] or "")}]
             return {"messages": messages}
 
-        out = ds.map(convert, remove_columns=ds.column_names)
+        import datasets
+
+        # tipo canónico: sin heredar el de la columna de origen (claves extra como ``weight`` o ``name``)
+        features = datasets.Features({"messages": [{"role": datasets.Value("string"), "content": datasets.Value("string")}]})
+        out = ds.map(convert, remove_columns=ds.column_names, features=features)
         return out.filter(lambda row: any(turn["role"] == "assistant" and turn["content"].strip() for turn in row["messages"]))
 
     if task == "embeddings":
         if fmt == "scored_pairs":
+            import datasets
+
+            features = datasets.Features({"sentence1": datasets.Value("string"), "sentence2": datasets.Value("string"),
+                                          "score": datasets.Value("float64")})
             return ds.map(lambda row: {"sentence1": str(row[mapping["anchor"]]), "sentence2": str(row[mapping["positive"]]),
-                                       "score": float(row[mapping["label"]])}, remove_columns=ds.column_names)
+                                       "score": float(row[mapping["label"]])}, remove_columns=ds.column_names, features=features)
         keep = ["anchor", "positive"] + (["negative"] if fmt == "triplets" else [])
         return ds.map(lambda row: {name: str(row[mapping[name]]) for name in keep}, remove_columns=ds.column_names)
 
     if task == "reranker":
         if fmt == "scored_pairs":
+            import datasets
+
+            features = datasets.Features({"query": datasets.Value("string"), "passage": datasets.Value("string"),
+                                          "label": datasets.Value("float64")})
             return ds.map(lambda row: {"query": str(row[mapping["anchor"]]), "passage": str(row[mapping["positive"]]),
-                                       "label": float(row[mapping["label"]])}, remove_columns=ds.column_names)
+                                       "label": float(row[mapping["label"]])}, remove_columns=ds.column_names, features=features)
         # Pares (y tripletes) sin etiqueta: el pasaje bueno con etiqueta 1 y, por cada uno, un negativo con 0 (el
         # negativo del triplete o un pasaje de otra fila).
         import datasets
@@ -377,23 +389,223 @@ def with_system(ds, system: str):
     return ds.map(add)
 
 
-def prepare(spec: dict[str, Any], task: str, base: Path | None = None, seed: int = 42):
-    """Carga, detecta el formato, normaliza y separa la evaluación. Devuelve ``(train, eval, info)``."""
+def part_name(part: dict[str, Any]) -> str:
+    """Nombre en llano de una parte, para mensajes: ``repositorio · ruta`` o, sin repositorio, el nombre de la carpeta."""
 
-    train = load_dataset_spec(spec, base, "train", task)
-    if train is None or len(train) == 0:
-        raise ValueError("No hay datos de entrenamiento")
-    row = train[0]
+    origin = part.get("repo") or {}
+    if origin.get("repo"):
+        inner = str(origin.get("path") or ".")
+        return str(origin["repo"]) if inner in (".", "") else f"{origin['repo']} · {inner}"
+    return Path(str(part.get("train") or "").replace("\\", "/")).name or str(part.get("train") or "")
+
+
+def data_parts(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Las partes de los datos de entrenamiento, en orden: ``data.parts`` o, si falta o está vacía, la única parte que
+    forman ``train``/``extensions``/``repo``. Del Hub no hay partes (``[]``)."""
+
+    if spec.get("source", "local") == "hub":
+        return []
+
+    def extensions(value: Any) -> list[str]:
+        items = value if isinstance(value, list) else str(value or "").replace(";", ",").split(",")
+        return [str(item).strip() for item in items if str(item).strip()]
+
+    parts = []
+    for item in spec.get("parts") or []:
+        if isinstance(item, dict) and item.get("train"):
+            origin = item.get("repo")
+            parts.append({"train": str(item["train"]), "extensions": extensions(item.get("extensions")),
+                          "repo": origin if isinstance(origin, dict) else None})
+    if parts:
+        return parts
+    if spec.get("train"):
+        origin = spec.get("repo")
+        return [{"train": str(spec["train"]), "extensions": extensions(spec.get("extensions")),
+                 "repo": origin if isinstance(origin, dict) else None}]
+    return []
+
+
+# columnas que hacen falta en cada formato (las que lee ``normalize``)
+REQUIRED = {"messages": ("messages",), "alpaca": ("instruction", "output"), "prompt_completion": ("prompt", "completion"),
+            "text": ("text",), "scored_pairs": ("anchor", "positive", "label"), "pairs": ("anchor", "positive"),
+            "triplets": ("anchor", "positive", "negative"), "labeled": ("text", "label"), "image_text": ("image", "text")}
+
+
+def choose_format(ds, spec: dict[str, Any], task: str, reference: str | None = None) -> tuple[str, dict[str, str]]:
+    """Formato y columnas de unos datos. Las columnas indicadas a mano valen solo si existen todas en estos datos; si no
+    (otra parte con otros nombres), se detecta el formato de estos datos por su cuenta. Un formato elegido a mano sin
+    columnas que lo cubran también se detecta. ``reference`` es el formato detectado en la primera parte: en las demás
+    partes, si lo suyo es de otro tipo (puntuación, negativo, conversaciones...) se lee como lo que es para que se
+    rechace o avise al unir; si es del mismo tipo, valen las columnas a mano y además las opcionales que traiga."""
+
+    columns = list(ds.column_names)
     fmt = spec.get("format") or "auto"
     mapping = dict(spec.get("columns") or {})
-    if fmt == "auto" or not mapping:
-        detected, found = detect_format(list(train.column_names), row, task)
-        fmt = detected if fmt == "auto" else fmt
-        mapping = {**found, **mapping}
-    train = normalize(train, task, fmt, mapping, seed, data_root(spec, base, "train"))
+    if any(value and value not in columns for value in mapping.values()):
+        fmt, mapping = "auto", {}
+
+    def covers(columns_map: dict[str, str], kind: str) -> bool:
+        return all(columns_map.get(key) for key in REQUIRED.get(kind, ()))
+
+    if fmt != "auto" and covers(mapping, fmt) and reference is None:
+        return fmt, mapping
+    try:
+        detected, found = detect_format(columns, ds[0], task)
+    except ValueError:
+        if fmt == "auto" or not covers(mapping, fmt):
+            raise
+        return fmt, mapping
+    if fmt == "auto":
+        return detected, {**found, **mapping}
+    if reference is not None and detected != reference:
+        return detected, found
+    extra = {key: value for key, value in found.items() if key not in mapping and value not in mapping.values()}
+    merged = {**mapping, **extra} if mapping else dict(found)
+    if covers(merged, fmt):
+        return fmt, merged
+    return detected, found
+
+
+def first_format(ds, task: str) -> str | None:
+    """Formato que se detecta por su cuenta en la primera parte (``None`` si no se reconoce)."""
+
+    if not len(ds):
+        return None
+    try:
+        return detect_format(list(ds.column_names), ds[0], task)[0]
+    except ValueError:
+        return None
+
+
+def _incompatible(task: str, first: tuple[str, str], other: tuple[str, str]) -> ValueError:
+    (name_a, fmt_a), (name_b, fmt_b) = first, other
+    what = f"«{name_a}» se lee como «{fmt_a}» y «{name_b}» como «{fmt_b}»"
+    if task == "sft":
+        fix = ("En un mismo ajuste SFT no se mezclan código como texto y conversaciones: entrena primero con «Conocimiento» (cpt) "
+               "sobre el código y después con SFT sobre las conversaciones, o elige partes del mismo tipo.")
+    else:
+        fix = "Elige partes del mismo tipo (mismas columnas) o entrena con cada una por separado."
+    return ValueError(f"No se pueden combinar los datos de «{name_a}» y «{name_b}»: {what}. {fix}")
+
+
+def combine_parts(datasets_list: list, names: list[str], formats: list[str], task: str, warnings: list[str]):
+    """Une las partes ya normalizadas en un solo conjunto: alinea sus columnas y tipos o avisa de que no se puede."""
+
+    import datasets
+
+    parts = list(datasets_list)
+    # lo que no tiene arreglo, con las dos partes por su nombre
+    for index in range(1, len(parts)):
+        a, b = (names[0], formats[0]), (names[index], formats[index])
+        if task in ("embeddings", "reranker") and (formats[0] == "scored_pairs") != (formats[index] == "scored_pairs"):
+            raise _incompatible(task, a, b)
+        if task == "sft" and ("text" in parts[0].column_names) != ("text" in parts[index].column_names):
+            raise _incompatible(task, a, b)
+    if task == "ocr":
+        if any("task" in ds.column_names for ds in parts):
+            parts = [ds if "task" in ds.column_names else ds.add_column("task", [None] * len(ds)) for ds in parts]
+            parts = [ds.cast_column("task", datasets.Value("string")) for ds in parts]
+
+        def kind(ds) -> str:
+            feature = ds.features["image"]
+            return "text" if isinstance(feature, datasets.Value) else "image" if isinstance(feature, datasets.Image) else "dict"
+
+        def plain(row):  # ``{"path", "bytes"}`` sin bytes → la ruta sola, como en las partes que las traen así
+            value = row["image"]
+            if isinstance(value, dict) and value.get("path") and not value.get("bytes"):
+                return {"image": value["path"]}
+            return {}
+
+        if {"text", "dict"} <= {kind(ds) for ds in parts}:
+            parts = [ds.map(plain) if kind(ds) == "dict" else ds for ds in parts]
+    if task == "embeddings" and any("negative" in ds.column_names for ds in parts) and not all("negative" in ds.column_names for ds in parts):
+        parts = [ds.remove_columns("negative") if "negative" in ds.column_names else ds for ds in parts]
+        warnings.append("Algunas partes traen un negativo por ejemplo y otras no: se ha dejado de usar el negativo en todas.")
+    if task == "classification":
+        is_text = [isinstance(ds.features["label"], datasets.Value) and ds.features["label"].dtype in ("string", "large_string") for ds in parts]
+        if any(is_text) and not all(is_text):
+            parts = [ds if text else ds.cast_column("label", datasets.Value("string")) for ds, text in zip(parts, is_text)]
+    first = parts[0]
+    for index in range(1, len(parts)):
+        if set(parts[index].column_names) != set(first.column_names):
+            raise ValueError(f"No se pueden combinar los datos de «{names[0]}» y «{names[index]}»: tienen columnas distintas "
+                             f"({', '.join(first.column_names)} frente a {', '.join(parts[index].column_names)}). "
+                             "Elige partes del mismo tipo.")
+    def numeric(feature) -> bool:
+        return isinstance(feature, datasets.Value) and (feature.dtype == "bool" or feature.dtype.startswith(("int", "uint", "float")))
+
+    target = first.features.copy()
+    for column in first.column_names:
+        kinds = [ds.features[column] for ds in parts]
+        # mismo dato numérico con tipos distintos (enteros en una parte, decimales en otra): todo a float64
+        if all(numeric(feature) for feature in kinds) and len({feature.dtype for feature in kinds}) > 1:
+            target[column] = datasets.Value("float64")
+    aligned = []
+    for index, part in enumerate(parts):
+        ds = part.select_columns(list(first.column_names))
+        if ds.features != target:
+            try:
+                ds = ds.cast(target)
+            except Exception as exc:  # noqa: BLE001
+                raise ValueError(f"No se pueden combinar los datos de «{names[0]}» y «{names[index]}»: sus columnas tienen "
+                                 f"tipos distintos ({exc}). Elige partes del mismo tipo.") from exc
+        aligned.append(ds)
+    return datasets.concatenate_datasets(aligned)
+
+
+def prepare(spec: dict[str, Any], task: str, base: Path | None = None, seed: int = 42):
+    """Carga, detecta el formato, normaliza y separa la evaluación. Devuelve ``(train, eval, info)``.
+
+    Con varias partes (``data.parts``) cada una se carga, se detecta y se normaliza por su cuenta y luego se unen."""
+
+    parts = data_parts(spec)
+    warnings: list[str] = []
+    part_info: list[dict[str, Any]] = []
+    if len(parts) <= 1:
+        if parts:  # la única parte manda sobre el espejo (train/extensions) por si no coinciden
+            spec = {**spec, "train": parts[0]["train"], "extensions": parts[0]["extensions"]}
+        train = load_dataset_spec(spec, base, "train", task)
+        if train is None or len(train) == 0:
+            raise ValueError("No hay datos de entrenamiento")
+        fmt, mapping = choose_format(train, spec, task)
+        train = normalize(train, task, fmt, mapping, seed, data_root(spec, base, "train"))
+    else:
+        loaded, names, formats, maps = [], [], [], []
+        reference = None
+        for index, part in enumerate(parts):
+            name = part_name(part)
+            one = {"train": part["train"]}
+            try:
+                raw = load_local(local_path(one, base, "train"), task, part["extensions"])
+                if len(raw) == 0:
+                    raise ValueError("no tiene datos")
+                if index == 0:
+                    reference = first_format(raw, task)
+                one_fmt, one_map = choose_format(raw, spec, task, reference=reference if index else None)
+                ds = normalize(raw, task, one_fmt, one_map, seed, data_root(one, base, "train"))
+            except KeyError as exc:
+                raise ValueError(f"Datos de «{name}»: no tienen la columna {exc}. Deja el formato en automático o "
+                                 "elige partes del mismo tipo.") from exc
+            except ValueError as exc:
+                raise ValueError(f"Datos de «{name}»: {exc}") from exc
+            loaded.append(ds)
+            names.append(name)
+            formats.append(one_fmt)
+            maps.append(one_map)
+            part_info.append({"name": name, "rows": len(ds), "format": one_fmt})
+        fmt, mapping = formats[0], maps[0]
+        train = combine_parts(loaded, names, formats, task, warnings)
+        limit = spec.get("max_rows")
+        if limit and len(train) > int(limit):
+            train = train.shuffle(seed=int(spec.get("seed", 42))).select(range(int(limit)))
+        if len(train) == 0:
+            raise ValueError("No hay datos de entrenamiento")
     evaluation = load_dataset_spec(spec, base, "eval", task)
     if evaluation is not None:
-        evaluation = normalize(evaluation, task, fmt, mapping, seed, data_root(spec, base, "eval"))
+        if len(evaluation) == 0:
+            raise ValueError("Los datos de evaluación están vacíos")
+        eval_fmt, eval_map = choose_format(evaluation, spec, task)
+        evaluation = normalize(evaluation, task, eval_fmt, eval_map, seed, data_root(spec, base, "eval"))
     else:
         fraction = float(spec.get("eval_fraction", 0.0) or 0.0)
         if fraction > 0 and len(train) >= 20:
@@ -404,20 +616,52 @@ def prepare(spec: dict[str, Any], task: str, base: Path | None = None, seed: int
     if system and "messages" in train.column_names:
         train = with_system(train, system)
         evaluation = with_system(evaluation, system) if evaluation is not None else None
-    info = {"format": fmt, "columns": mapping, "rows_train": len(train), "rows_eval": len(evaluation) if evaluation is not None else 0}
+    info: dict[str, Any] = {"format": fmt, "columns": mapping, "rows_train": len(train),
+                            "rows_eval": len(evaluation) if evaluation is not None else 0}
+    if len(part_info) >= 2:
+        info["parts"] = part_info
+    if warnings:
+        info["warnings"] = warnings
     return train, evaluation, info
 
 
 def preview(spec: dict[str, Any], task: str, base: Path | None = None, rows: int = 5) -> dict[str, Any]:
     """Lo que la pantalla de datos enseña: columnas, formato detectado, filas normalizadas y recuentos."""
 
-    raw = load_dataset_spec(spec, base, "train", task)
+    parts = data_parts(spec)
+    listing: list[dict[str, Any]] = []
+    total = None
+    if len(parts) > 1:
+        raws = []
+        for part in parts:
+            try:
+                raws.append(load_local(local_path({"train": part["train"]}, base, "train"), task, part["extensions"]))
+            except ValueError as exc:
+                raise ValueError(f"Datos de «{part_name(part)}»: {exc}") from exc
+        raw = raws[0]
+        root_spec = {"train": parts[0]["train"]}
+        reference = first_format(raws[0], task)
+        for index, (part, ds) in enumerate(zip(parts, raws)):
+            try:
+                one = choose_format(ds, spec, task, reference=reference if index else None)[0] if len(ds) else None
+            except ValueError:
+                one = None
+            listing.append({"name": part_name(part), "rows": len(ds), "format": one})
+        total = sum(len(ds) for ds in raws)
+    else:
+        if parts:
+            spec = {**spec, "train": parts[0]["train"], "extensions": parts[0]["extensions"]}
+        raw = load_dataset_spec(spec, base, "train", task)
+        root_spec = spec
     if raw is None:
         raise ValueError("No hay datos de entrenamiento")
     columns = list(raw.column_names)
-    fmt, mapping = detect_format(columns, raw[0], task) if (spec.get("format") or "auto") == "auto" else (spec["format"], spec.get("columns") or {})
+    fmt, mapping = choose_format(raw, spec, task)
     sample = raw.select(range(min(len(raw), max(rows, 50))))
-    normalized = normalize(sample, task, fmt, mapping, root=data_root(spec, base, "train"))
-    return {"columns": columns, "rows": len(raw), "format": fmt, "mapping": mapping,
-            "raw": [dict(raw[i]) for i in range(min(rows, len(raw)))],
-            "normalized": [dict(normalized[i]) for i in range(min(rows, len(normalized)))]}
+    normalized = normalize(sample, task, fmt, mapping, root=data_root(root_spec, base, "train"))
+    out = {"columns": columns, "rows": len(raw) if total is None else total, "format": fmt, "mapping": mapping,
+           "raw": [dict(raw[i]) for i in range(min(rows, len(raw)))],
+           "normalized": [dict(normalized[i]) for i in range(min(rows, len(normalized)))]}
+    if listing:
+        out["parts"] = listing
+    return out

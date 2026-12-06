@@ -5,6 +5,7 @@ import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import * as f from "../lib/format";
 import { completeDraft } from "../lib/presets";
+import { dataParts } from "../lib/parts";
 import type { Draft, JobEvent, JobMeta, Target } from "../lib/types";
 import { LineChart } from "../components/LineChart";
 import { Badge, Leader, Meter, Notice, Panel, Segmented, Spinner, Stat } from "../components/ui";
@@ -24,9 +25,19 @@ async function reuse(meta: JobMeta) {
   const store = useStore.getState();
   store.loadDraft(draft, 4);
   api.hfModel(draft.model.id).then(store.setModel).catch(() => undefined);
-  if ((draft.data.source === "local" || draft.data.source === "git") && draft.data.train) {
-    api.previewFile(draft.data.train, 8, draft.task, draft.data.extensions).then((p) => store.setRows(p.total_rows)).catch(() => undefined);
-    api.dataStats(draft.data.train, draft.task, draft.data.extensions, draft.data.columns).then(store.setStats).catch(() => undefined);
+  const parts = dataParts(draft.data);
+  if ((draft.data.source === "local" || draft.data.source === "git") && parts.length) {
+    // las filas son la suma de las partes (si alguna no se puede leer o no se sabe, se queda sin estimar)
+    // cada parte se lee por separado: una que falte no impide guardar la muestra de las demás (de ahí sale si se pueden juntar)
+    Promise.allSettled(parts.map((p) => api.previewFile(p.train, 8, draft.task, p.extensions))).then((results) => {
+      const now = useStore.getState();
+      // si mientras tanto se abrió otra configuración, el resultado se tira
+      if (dataParts(now.draft.data).map((p) => p.train).join("\n") !== parts.map((p) => p.train).join("\n")) return;
+      const ok = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+      results.forEach((r, i) => { if (r.status === "fulfilled") now.setPartSample(parts[i].train, { columns: r.value.columns, rows: r.value.rows, kind: r.value.kind }); });
+      now.setRows(ok.length === results.length && ok.every((p) => p.total_rows != null) ? ok.reduce((n, p) => n + (p.total_rows ?? 0), 0) : null);
+    });
+    api.dataStats(parts.map((p) => ({ path: p.train, extensions: p.extensions })), draft.task, draft.data.columns).then(store.setStats).catch(() => undefined);
   }
 }
 
@@ -129,6 +140,14 @@ export function RunDetail() {
         <Panel title={t("run.result")}>
           <div className="leaders">
             {view.data && <Leader k={t("wiz.data")} v={`${(view.data.rows_train as number)?.toLocaleString()} + ${(view.data.rows_eval as number ?? 0).toLocaleString()} · ${view.data.format ?? ""}`} />}
+            {Array.isArray(view.data?.parts) && (view.data.parts as { name: string; rows: number; format?: string }[]).length > 1 && (
+              <div className="stack tight">
+                <span className="label">{t("parts.eventTitle")}</span>
+                {(view.data.parts as { name: string; rows: number; format?: string }[]).map((p, i) => (
+                  <span key={i} className="small mono">{p.name} · {t("git.examples", { n: (p.rows ?? 0).toLocaleString() })}</span>
+                ))}
+              </div>
+            )}
             {view.data?.tokens_mean != null && <Leader k="tokens" v={`media ${f.num(view.data.tokens_mean as number, 0)} · p95 ${view.data.tokens_p95}`} />}
             {view.model && <Leader k="dispositivo" v={`${view.model.device} · ${view.model.precision}`} />}
             {typeof meta.summary?.cer === "number" && (

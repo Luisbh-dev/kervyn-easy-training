@@ -59,6 +59,38 @@ def model_card(job: dict[str, Any], summary: dict[str, Any], kind: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def public_job(job: dict[str, Any]) -> dict[str, Any]:
+    """El trabajo tal como se publica (``kervyn_job.json``): sin secretos y, en datos propios, sin el repositorio (servidor,
+    nombre, rama, commit) ni las rutas de este equipo, de ninguna de las partes."""
+
+    published = {k: v for k, v in job.items() if k not in ("secrets",)}
+    data = dict(published.get("data") or {})
+    if data.get("source") != "hub":
+        git = data.get("source") == "git"
+
+        def name_of(path: Any) -> str:
+            return Path(str(path).replace("\\", "/")).name
+
+        def inner_name(origin: dict[str, Any]) -> str:
+            # la carpeta bajada se llama «<rama>-<commit>»: tampoco sale; solo el fichero o carpeta usado dentro
+            inner = str(origin.get("path") or ".")
+            return name_of(inner) if inner and inner != "." else "repositorio"
+
+        origin = data.pop("repo", None) or {}
+        for key in ("train", "eval"):
+            if isinstance(data.get(key), str) and data[key]:
+                if git:
+                    data[key] = inner_name(origin) if key == "train" else "repositorio"
+                else:
+                    data[key] = name_of(data[key])
+        if isinstance(data.get("parts"), list):
+            data["parts"] = [{"train": inner_name(part.get("repo") or {}) if git else name_of(part.get("train") or ""),
+                              "extensions": list(part.get("extensions") or [])}
+                             for part in data["parts"] if isinstance(part, dict)]
+    published["data"] = data
+    return published
+
+
 def push(folder: Path, repo: str, private: bool, job: dict[str, Any], summary: dict[str, Any], kind: str) -> str:
     from huggingface_hub import HfApi
 
@@ -68,19 +100,7 @@ def push(folder: Path, repo: str, private: bool, job: dict[str, Any], summary: d
     card = folder / "README.md"
     if not card.exists():
         card.write_text(model_card(job, summary, kind), encoding="utf-8")
-    published = {k: v for k, v in job.items() if k not in ("secrets",)}
-    data = dict(published.get("data") or {})
-    if data.get("source") != "hub":  # ni el repositorio (servidor, nombre, rama) ni las rutas de este equipo salen al Hub
-        origin = data.pop("repo", None) or {}
-        for key in ("train", "eval"):
-            if isinstance(data.get(key), str) and data[key]:
-                if data.get("source") == "git":
-                    # la carpeta bajada se llama «<rama>-<commit>»: tampoco sale; solo el fichero o carpeta usado dentro
-                    inner = str(origin.get("path") or ".") if key == "train" else ""
-                    data[key] = Path(inner.replace("\\", "/")).name if inner and inner != "." else "repositorio"
-                else:
-                    data[key] = Path(data[key].replace("\\", "/")).name
-    published["data"] = data
+    published = public_job(job)
     (folder / "kervyn_job.json").write_text(json.dumps(published, indent=1, ensure_ascii=False), encoding="utf-8")
     api.upload_folder(folder_path=str(folder), repo_id=repo, commit_message="Kervyn Easy Training")
     return f"https://huggingface.co/{repo}"

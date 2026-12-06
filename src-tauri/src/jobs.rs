@@ -374,54 +374,104 @@ pub fn delete(app: &AppHandle, id: &str) -> Res<()> {
     std::fs::remove_dir_all(job_dir(app, id)?).map_err(err)
 }
 
+/// Qué ruta de los datos reescribe una subida: la parte `n` (0 = la primera) o la evaluación.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Slot {
+    Part(usize),
+    Eval,
+}
+
 /// Un fichero o carpeta de datos local que se sube a un servidor (a `data/<dir>/`) y la ruta con la que lo lee allí el motor.
 pub struct Upload {
-    pub key: String,
+    pub slot: Slot,
     pub local: PathBuf,
-    /// Carpeta de destino dentro de `data/` (vacía: directamente en `data/`). La evaluación va a `eval`, para que
-    /// carpetas o ficheros con el mismo nombre que los de entrenamiento no se mezclen en el servidor.
+    /// Carpeta de destino dentro de `data/` (vacía: directamente en `data/`). La evaluación va a `eval`, y con varias
+    /// partes cada una va a `parts/<n>`, para que carpetas o ficheros con el mismo nombre no se mezclen en el servidor.
     pub dir: String,
     pub remote: String,
 }
 
+/// Las rutas de entrenamiento del trabajo, en orden (vacías: las que no hay): `data.parts[*].train` o, si no hay
+/// partes, la única `data.train`. Los datos del Hub no tienen.
+pub fn parts(job: &Value) -> Vec<String> {
+    let data = &job["data"];
+    if data["source"].as_str() == Some("hub") {
+        return vec![];
+    }
+    let list: Vec<String> = data["parts"].as_array().map(|a| a.iter().map(|p| p["train"].as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
+    if !list.is_empty() {
+        return list;
+    }
+    match data["train"].as_str().filter(|s| !s.is_empty()) {
+        Some(train) => vec![train.to_string()],
+        None => vec![],
+    }
+}
+
 /// Lo que hay que subir de los datos del trabajo (los del Hub los baja el servidor). En OCR, un fichero que nombra
-/// imágenes se sube con su carpeta, porque las rutas de las imágenes son relativas a ella.
+/// imágenes se sube con su carpeta, porque las rutas de las imágenes son relativas a ella. Con una sola parte, va
+/// directamente a `data/`; con varias, la parte `i` va a `data/parts/<i+1>/`. Lo que ya se sube (misma ruta local) se
+/// aprovecha: se sube una sola vez.
 pub fn uploads(job: &Value) -> Vec<Upload> {
     let data = &job["data"];
     if data["source"].as_str() == Some("hub") {
         return vec![];
     }
     let ocr = job["task"].as_str() == Some("ocr");
+    let trains = parts(job);
+    let several = trains.len() > 1;
+    let mut entries: Vec<(Slot, String)> = trains.into_iter().enumerate().map(|(i, t)| (Slot::Part(i), t)).collect();
+    if let Some(eval) = data["eval"].as_str() {
+        entries.push((Slot::Eval, eval.to_string()));
+    }
     let mut out: Vec<Upload> = vec![];
-    for key in ["train", "eval"] {
-        let Some(text) = data[key].as_str().filter(|s| !s.is_empty()) else { continue };
-        let path = PathBuf::from(text);
+    for (slot, text) in entries {
+        if text.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(&text);
         if !path.is_absolute() {
             continue;
         }
-        let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| key.to_string());
+        let fallback = if slot == Slot::Eval { "eval" } else { "train" };
+        let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| fallback.to_string());
         let parent = path.parent().filter(|p| ocr && !path.is_dir() && crate::files::ext(&path) != "parquet" && p.file_name().is_some());
         let (local, tail) = match parent {
             Some(parent) => (parent.to_path_buf(), format!("{}/{}", name(parent), name(&path))),
             None => (path.clone(), name(&path)),
         };
-        // la misma carpeta que ya se sube para el entrenamiento: se aprovecha (se sube una sola vez)
+        // la misma carpeta que ya se sube: se aprovecha (se sube una sola vez)
         let dir = match out.iter().find(|u| u.local == local) {
             Some(first) => first.dir.clone(),
-            None if key == "eval" => "eval".to_string(),
-            None => String::new(),
+            None => match slot {
+                Slot::Eval => "eval".to_string(),
+                Slot::Part(i) if several => format!("parts/{}", i + 1),
+                Slot::Part(_) => String::new(),
+            },
         };
         let remote = if dir.is_empty() { format!("data/{tail}") } else { format!("data/{dir}/{tail}") };
-        out.push(Upload { key: key.into(), local, dir, remote });
+        out.push(Upload { slot, local, dir, remote });
     }
     out
 }
 
-/// `job.json` con las rutas de datos cambiadas a las del servidor (`data/<nombre>`).
+/// `job.json` con las rutas de datos cambiadas a las del servidor (`data/<nombre>`). Con partes se reescribe cada
+/// `data.parts[i].train` y el espejo `data.train` (el de la primera).
 pub fn remote_job(job: &Value) -> Value {
     let mut out = job.clone();
+    let has_parts = job["data"]["parts"].as_array().is_some_and(|a| !a.is_empty());
     for upload in uploads(job) {
-        out["data"][upload.key.as_str()] = json!(upload.remote);
+        match upload.slot {
+            Slot::Eval => out["data"]["eval"] = json!(upload.remote),
+            Slot::Part(i) => {
+                if has_parts {
+                    out["data"]["parts"][i]["train"] = json!(upload.remote);
+                }
+                if i == 0 {
+                    out["data"]["train"] = json!(upload.remote);
+                }
+            }
+        }
     }
     out
 }
@@ -440,10 +490,9 @@ fn escapes_folder(text: &str) -> bool {
 /// `data.columns.image`; si no, los alias de `files::IMAGE_COLUMNS`.
 fn image_values(path: &std::path::Path, column: Option<&str>) -> Vec<String> {
     let pick = |object: &serde_json::Map<String, Value>| -> Option<String> {
-        let value = match column.filter(|c| !c.is_empty()) {
-            Some(name) => object.get(name),
-            None => crate::files::column(object, &crate::files::IMAGE_COLUMNS, None).map(|(_, v)| v),
-        }?;
+        // la columna elegida solo vale en las filas que la tienen; si no, los alias
+        let value = column.filter(|c| !c.is_empty()).and_then(|name| object.get(name))
+            .or_else(|| crate::files::column(object, &crate::files::IMAGE_COLUMNS, None).map(|(_, v)| v))?;
         value.as_str().or_else(|| value.get("path").and_then(|p| p.as_str())).map(String::from)
     };
     let mut out = vec![];
@@ -492,8 +541,14 @@ pub fn check_remote_images(job: &Value) -> Res<()> {
     }
     let column = job["data"]["columns"]["image"].as_str();
     let mut errors = vec![];
-    for key in ["train", "eval"] {
-        let Some(text) = job["data"][key].as_str().filter(|s| !s.is_empty()) else { continue };
+    let mut paths = parts(job);
+    paths.extend(job["data"]["eval"].as_str().map(String::from));
+    let mut seen: Vec<&String> = vec![];
+    for text in paths.iter().filter(|s| !s.is_empty()) {
+        if seen.contains(&text) {
+            continue;
+        }
+        seen.push(text);
         let path = PathBuf::from(text);
         let file = if path.is_dir() {
             match crate::files::metadata_file(&path) {
@@ -593,6 +648,85 @@ mod tests {
         // en otras tareas no se mira
         let sft = json!({"task": "sft", "data": {"source": "local", "train": file.to_string_lossy()}});
         assert!(check_remote_images(&sft).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn abs(unix: &str) -> String {
+        if cfg!(windows) { format!("C:{}", unix.replace('/', "\\")) } else { unix.to_string() }
+    }
+
+    #[test]
+    fn several_parts_go_to_their_own_folders() {
+        let (a, b, c) = (abs("/app/repos/github/org__uno/main-aaaaaaa"), abs("/app/repos/github/org__dos/main-bbbbbbb"), abs("/app/repos/github/org__uno/main-aaaaaaa/docs"));
+        let part = |t: &str| json!({"train": t, "extensions": ["py"], "repo": null});
+        let job = json!({"task": "cpt", "data": {"source": "git", "train": a, "eval": "", "parts": [part(&a), part(&b), part(&a), part(&c)]}});
+        let plan = uploads(&job);
+        assert_eq!(plan.len(), 4);
+        assert_eq!(plan[0].dir, "parts/1");
+        assert_eq!(plan[1].dir, "parts/2");
+        assert_eq!(plan[2].dir, "parts/1"); // misma ruta local que la primera: se sube una vez
+        assert_eq!(plan[3].dir, "parts/4");
+        assert_eq!(plan[2].slot, Slot::Part(2));
+        let remote = remote_job(&job);
+        assert_eq!(remote["data"]["parts"][0]["train"], "data/parts/1/main-aaaaaaa");
+        assert_eq!(remote["data"]["parts"][1]["train"], "data/parts/2/main-bbbbbbb");
+        assert_eq!(remote["data"]["parts"][2]["train"], "data/parts/1/main-aaaaaaa");
+        assert_eq!(remote["data"]["parts"][3]["train"], "data/parts/4/docs");
+        assert_eq!(remote["data"]["train"], "data/parts/1/main-aaaaaaa"); // espejo de la primera
+        assert_eq!(remote["data"]["parts"][1]["extensions"][0], "py"); // lo demás intacto
+        // una parte sin más: como un trabajo normal, directamente en data/
+        let one = json!({"task": "cpt", "data": {"source": "git", "train": a, "parts": [part(&a)]}});
+        assert_eq!(uploads(&one)[0].dir, "");
+        let remote = remote_job(&one);
+        assert_eq!(remote["data"]["train"], "data/main-aaaaaaa");
+        assert_eq!(remote["data"]["parts"][0]["train"], "data/main-aaaaaaa");
+        // hub: las partes se ignoran
+        let hub = json!({"task": "sft", "data": {"source": "hub", "train": "org/datos", "parts": [part(&a), part(&b)]}});
+        assert!(uploads(&hub).is_empty());
+        assert!(parts(&hub).is_empty());
+        assert_eq!(remote_job(&hub), hub);
+    }
+
+    #[test]
+    fn eval_may_share_a_folder_with_a_part_and_ocr_files_travel_with_their_parent() {
+        let (a, b, e) = (abs("/d/uno/datos.jsonl"), abs("/d/dos/etiquetas.jsonl"), abs("/d/dos/eval.jsonl"));
+        let part = |t: &str| json!({"train": t, "extensions": [], "repo": null});
+        let job = json!({"task": "ocr", "data": {"source": "local", "train": a, "eval": e, "parts": [part(&a), part(&b)]}});
+        let plan = uploads(&job);
+        assert_eq!(plan.len(), 3);
+        assert!(plan[1].local.ends_with("dos"));
+        assert_eq!(plan[0].dir, "parts/1");
+        assert_eq!(plan[2].dir, "parts/2"); // la evaluación reutiliza la carpeta de la parte 2
+        assert_eq!(plan[2].slot, Slot::Eval);
+        let remote = remote_job(&job);
+        assert_eq!(remote["data"]["parts"][0]["train"], "data/parts/1/uno/datos.jsonl");
+        assert_eq!(remote["data"]["parts"][1]["train"], "data/parts/2/dos/etiquetas.jsonl");
+        assert_eq!(remote["data"]["eval"], "data/parts/2/dos/eval.jsonl");
+        assert_eq!(remote["data"]["train"], "data/parts/1/uno/datos.jsonl");
+        // fuera de OCR, la evaluación va a eval/ si no comparte ruta
+        let sft = json!({"task": "sft", "data": {"source": "local", "train": a, "eval": e, "parts": [part(&a), part(&b)]}});
+        assert_eq!(uploads(&sft).iter().map(|u| u.dir.clone()).collect::<Vec<_>>(), ["parts/1", "parts/2", "eval"]);
+    }
+
+    #[test]
+    fn remote_images_are_checked_in_every_part() {
+        let dir = std::env::temp_dir().join(format!("kervyn-ocr-parts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ok, bad, other) = (dir.join("ok.jsonl"), dir.join("bad.jsonl"), dir.join("otra.jsonl"));
+        std::fs::write(&ok, "{\"image\": \"a.png\", \"text\": \"a\"}
+").unwrap();
+        std::fs::write(&bad, "{\"image\": \"../fuera/b.png\", \"text\": \"b\"}
+").unwrap();
+        // esta parte no tiene la columna elegida: se usan los alias
+        std::fs::write(&other, "{\"image\": \"/abs/c.png\", \"text\": \"c\"}
+").unwrap();
+        let part = |p: &std::path::Path| json!({"train": p.to_string_lossy(), "extensions": [], "repo": null});
+        let job = |parts: Vec<Value>, columns: Value| json!({"task": "ocr", "data": {"source": "local", "train": "", "eval": "", "parts": parts, "columns": columns}});
+        assert!(check_remote_images(&job(vec![part(&ok), part(&ok)], json!({}))).is_ok());
+        let message = check_remote_images(&job(vec![part(&ok), part(&bad)], json!({}))).unwrap_err();
+        assert!(message.contains("bad.jsonl") && message.contains("../fuera/b.png") && !message.contains("ok.jsonl"), "{message}");
+        let message = check_remote_images(&job(vec![part(&ok), part(&other)], json!({"image": "scan"}))).unwrap_err();
+        assert!(message.contains("/abs/c.png"), "{message}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

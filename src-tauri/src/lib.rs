@@ -99,10 +99,19 @@ async fn preview_file(path: String, limit: Option<usize>, task: Option<String>, 
         .await.map_err(util::err)?
 }
 
-/// Revisión del fichero de datos (filas repetidas, vacías, longitud en tokens, etiquetas, imágenes), en un hilo aparte.
+/// Una parte de los datos que se revisa: ruta y, si es una carpeta de documentos, sus extensiones.
+#[derive(serde::Deserialize)]
+struct StatsPart {
+    path: String,
+    extensions: Option<Vec<String>>,
+}
+
+/// Revisión de los datos (filas repetidas, vacías, longitud en tokens, etiquetas, imágenes) de todas las partes juntas,
+/// en un hilo aparte.
 #[tauri::command]
-async fn data_stats(path: String, task: String, extensions: Option<Vec<String>>, columns: Option<HashMap<String, String>>) -> Res<stats::DataStats> {
-    tauri::async_runtime::spawn_blocking(move || stats::scan(&path, &task, extensions.as_deref(), columns.as_ref())).await.map_err(util::err)?
+async fn data_stats(parts: Vec<StatsPart>, task: String, columns: Option<HashMap<String, String>>) -> Res<stats::DataStats> {
+    let parts: Vec<(String, Option<Vec<String>>)> = parts.into_iter().map(|p| (p.path, p.extensions)).collect();
+    tauri::async_runtime::spawn_blocking(move || stats::scan_parts(&parts, &task, columns.as_ref())).await.map_err(util::err)?
 }
 
 // ---------------------------------------------------------------------------------------------- GitHub y GitLab

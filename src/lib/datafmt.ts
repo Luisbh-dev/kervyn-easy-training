@@ -109,3 +109,16 @@ export const EXAMPLE: Record<Task, string> = {
 — o —  un JSONL/CSV junto a las imágenes: {"image": "recortes/001.png", "text": "Total: 128,40 €"}
 Tablas en Markdown o HTML y fórmulas entre $$…$$ (o una columna "task": text, table, formula).`,
 };
+
+/** Celdas de un CSV/TSV que son números → números (la vista previa las trae como texto; el motor, con pandas, las lee como números). */
+export function numericCells(row: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!row) return row;
+  return Object.fromEntries(Object.entries(row).map(([k, v]) =>
+    [k, typeof v === "string" && /^\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?\s*$/.test(v) ? Number(v) : v]));
+}
+
+/** Primera fila de una vista previa con los tipos que verá el motor. */
+export function typedRow(preview: { kind?: string; rows: Record<string, unknown>[] }): Record<string, unknown> | undefined {
+  const row = preview.rows[0];
+  return preview.kind === "csv" || preview.kind === "tsv" ? numericCells(row) : row;
+}

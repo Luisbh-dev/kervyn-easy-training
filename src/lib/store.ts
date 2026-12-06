@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { newDraft, targetFor, type Preset } from "./presets";
+import type { PartSample } from "./parts";
 import type { DataStats, Draft, EngineStatus, Mode, ModelDetail, Page, SshEnv, SystemInfo } from "./types";
 
 type Lang = "es" | "en";
@@ -37,6 +38,9 @@ interface State {
   rows: number | null;
   /** Revisión del fichero de datos local elegido (null: sin revisar, o datos del Hub). */
   stats: DataStats | null;
+  /** Columnas y primera fila de la vista previa de cada parte (por su ruta): de ahí sale si las partes se pueden juntar. */
+  partSamples: Record<string, PartSample>;
+  setPartSample: (path: string, sample: PartSample | null) => void;
   system: SystemInfo | null;
   engine: EngineStatus | null;
   /** Servidores SSH guardados en «Entornos». */
@@ -78,6 +82,11 @@ export const useStore = create<State>((set, get) => ({
   model: null,
   rows: null,
   stats: null,
+  partSamples: {},
+  setPartSample: (path, sample) => set((state) => {
+    if (!sample) { const { [path]: _gone, ...rest } = state.partSamples; return { partSamples: rest }; }
+    return { partSamples: { ...state.partSamples, [path]: sample } };
+  }),
   system: null,
   engine: null,
   envs: [],
@@ -91,8 +100,8 @@ export const useStore = create<State>((set, get) => ({
   openRun: (id) => set({ page: "run", runId: id }),
   setStep: (step) => set({ step }),
   edit: (change) => set((state) => ({ draft: change(state.draft) })),
-  resetDraft: () => set({ draft: newDraft(targetFor(get().defaultEnv, get().envs)), model: null, rows: null, stats: null, step: 0, preset: "balanced" }),
-  loadDraft: (draft, step) => set({ draft, step, model: null, rows: null, stats: null, preset: "balanced", page: "new" }),
+  resetDraft: () => set({ draft: newDraft(targetFor(get().defaultEnv, get().envs)), model: null, rows: null, stats: null, partSamples: {}, step: 0, preset: "balanced" }),
+  loadDraft: (draft, step) => set({ draft, step, model: null, rows: null, stats: null, partSamples: {}, preset: "balanced", page: "new" }),
   setPreset: (preset) => set({ preset }),
   setModel: (model) => set({ model }),
   setRows: (rows) => set({ rows }),

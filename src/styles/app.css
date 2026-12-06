@@ -217,6 +217,12 @@ textarea.input { padding: 9px 11px; resize: vertical; min-height: 88px; }
 .model-row .id { font-family: var(--mono); font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-row .meta { display: flex; gap: 6px; flex-wrap: wrap; }
 
+/* partes de los datos (varios repositorios en un entrenamiento) */
+.part-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--rule); }
+.part-row:last-child { border-bottom: 0; }
+.part-row.on { background: color-mix(in srgb, var(--accent) 10%, transparent); box-shadow: inset 2px 0 0 var(--accent); }
+.part-row .id { font-family: var(--mono); font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* ── pastillas (mono, mayúsculas) y avisos ─────────────────────────────────── */
 .badge {
   display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: var(--radius-pill); border: 1.5px solid var(--muted);

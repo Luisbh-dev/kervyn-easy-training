@@ -127,7 +127,7 @@ export function newDraft(target: Target = { kind: "local" }): Draft {
     lora: { ...DEFAULT_LORA },
     train: defaultTrain("sft", "lora", null),
     data: { source: "local", train: "", eval: "", config: "", split: "train", eval_fraction: 0.05, format: "auto", columns: {}, max_rows: null,
-      eval_split: "validation", system_prompt: "", extensions: [], repo: null },
+      eval_split: "validation", system_prompt: "", extensions: [], repo: null, parts: [] },
     output: { merge: false, push_to_hub: null },
     target,
   };

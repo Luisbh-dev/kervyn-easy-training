@@ -26,8 +26,11 @@ del Hub.
 2. **Datos.** Un fichero tuyo (JSONL, JSON, CSV, TSV, Parquet, TXT, Markdown o una carpeta de textos), un conjunto de
    Hugging Face o **un repositorio tuyo de GitHub o GitLab** (también un GitLab propio): con tu token ves tus
    repositorios, eliges la rama y usas su código y documentación como textos, un fichero de datos que tenga dentro o,
-   para OCR, una carpeta de imágenes. El formato se detecta solo (conversaciones, pregunta y respuesta, Alpaca, texto,
-   pares, tripletes, etiquetas, imagen y su texto) y puedes indicar a mano qué columna es cada cosa. Vista previa y
+   para OCR, una carpeta de imágenes. **Un mismo entrenamiento puede juntar varios repositorios** (y varios ficheros o
+   carpetas del mismo): se unen en un solo conjunto de datos. Una limitación en SFT: el código como textos y las
+   conversaciones no se pueden mezclar en un mismo entrenamiento (primero «Conocimiento» con el código y luego SFT con
+   las conversaciones, o elige partes del mismo tipo). El formato se detecta solo (conversaciones, pregunta y
+   respuesta, Alpaca, texto, pares, tripletes, etiquetas, imagen y su texto) y puedes indicar a mano qué columna es cada cosa. Vista previa y
    parte de evaluación. La aplicación
    **revisa el fichero entero**: ejemplos repetidos, vacíos o ilegibles, conversaciones sin respuesta, longitud en tokens
    (con la longitud máxima recomendada, que en modo sencillo se pone sola) y reparto de etiquetas. Puedes arrastrar el
@@ -175,7 +178,10 @@ interface is available in Spanish and English (**Settings → Language**).
 2. **Data.** A file of your own (JSONL, JSON, CSV, TSV, Parquet, TXT, Markdown or a folder of texts), a Hugging Face
    dataset or **one of your GitHub or GitLab repositories** (self-hosted GitLab too): with your token you see your
    repositories, pick the branch and use its code and docs as texts, a data file inside it or, for OCR, a folder of
-   images. The format is detected automatically (conversations, question and answer, Alpaca, raw text, pairs,
+   images. **One training can combine several repositories** (and several files or folders of the same one): they are
+   joined into a single data set. One limitation in SFT: code as raw texts and conversations cannot be mixed in the same
+   training (first train with "Knowledge" on the code and then SFT with the conversations, or pick parts of the same
+   kind). The format is detected automatically (conversations, question and answer, Alpaca, raw text, pairs,
    triplets, labels, image and its text) and you can map by hand which column is which. Preview and an evaluation
    split. The app **checks
    the whole file**: duplicated, empty or unreadable examples, conversations without a reply, length in tokens (with the

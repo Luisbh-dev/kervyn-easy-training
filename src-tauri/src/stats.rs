@@ -66,6 +66,7 @@ struct Acc {
     /// OCR: las columnas de imagen y de texto que eligió el usuario (si no, se buscan por nombre).
     ocr_image_col: Option<String>,
     ocr_text_col: Option<String>,
+    notes: Vec<String>,
     tokens: Vec<u32>,
     seen: HashSet<u64>,
     labels: HashMap<String, u64>,
@@ -112,15 +113,17 @@ impl Acc {
     /// Un ejemplo de OCR: la imagen (¿existe?) y su texto.
     fn image_row(&mut self, image: Option<&Value>, text: &str) {
         self.out.images += 1;
-        if let (Some(value), Some(root)) = (image, self.ocr_root.as_deref()) {
-            if image_path(value, root).is_some_and(|path| !path.is_file()) {
-                self.out.missing_images += 1;
-            }
-        } else if image.is_none() {
+        let resolved = match (image, self.ocr_root.as_deref()) {
+            (Some(value), Some(root)) => image_path(value, root),
+            _ => None,
+        };
+        if image.is_none() || resolved.as_ref().is_some_and(|path| !path.is_file()) {
             self.out.missing_images += 1;
         }
         let trimmed = text.trim();
-        self.push(trimmed.chars().count(), digest((trimmed, image.map(|v| v.to_string()))));
+        // Repetidas: la imagen por su ruta ya resuelta (la misma ruta relativa en dos partes son imágenes distintas).
+        let key = resolved.map(|p| p.to_string_lossy().to_string()).or_else(|| image.map(|v| v.to_string()));
+        self.push(trimmed.chars().count(), digest((trimmed, key)));
     }
 
     fn row(&mut self, row: &Value) {
@@ -128,15 +131,10 @@ impl Acc {
             return self.push(chars(row), digest(row.to_string()));
         };
         if self.ocr_root.is_some() {
-            let image = match &self.ocr_image_col {
-                Some(key) => object.get_key_value(key),
-                None => column(object, &IMAGE_COLUMNS, None),
-            };
+            let image = self.ocr_image_col.as_ref().and_then(|key| object.get_key_value(key)).or_else(|| column(object, &IMAGE_COLUMNS, None));
             let skip = image.map(|(key, _)| key.as_str());
-            let text = match &self.ocr_text_col {
-                Some(key) => object.get_key_value(key).filter(|(k, _)| Some(k.as_str()) != skip),
-                None => column(object, &TEXT_COLUMNS, skip),
-            };
+            let text = self.ocr_text_col.as_ref().and_then(|key| object.get_key_value(key)).filter(|(k, _)| Some(k.as_str()) != skip)
+                .or_else(|| column(object, &TEXT_COLUMNS, skip));
             let text = text.map(|(_, value)| match value {
                 Value::String(s) => s.clone(),
                 Value::Null => String::new(),
@@ -204,6 +202,9 @@ impl Acc {
         labels.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         labels.truncate(12);
         out.labels = labels;
+        if !self.notes.is_empty() {
+            out.note = Some(self.notes.join(" · "));
+        }
         out
     }
 }
@@ -211,10 +212,36 @@ impl Acc {
 /// Revisa `path_text` para la tarea `task`. `extensions`: qué ficheros de una carpeta son documentos (las de un
 /// repositorio; vacío = `.txt` y `.md`). `columns`: las columnas que eligió el usuario (`image`, `text`); en OCR se usan
 /// en lugar de buscarlas por nombre.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn scan(path_text: &str, task: &str, extensions: Option<&[String]>, columns: Option<&HashMap<String, String>>) -> Res<DataStats> {
+    let mut acc = Acc { classification: task == "classification", ..Default::default() };
+    let complete = scan_into(&mut acc, path_text, task, extensions, columns)?;
+    Ok(acc.finish(complete))
+}
+
+/// Revisa varias partes (ficheros o carpetas) como un solo conjunto: un único acumulador, así que los repetidos entre
+/// partes cuentan, y los percentiles, las longitudes y las etiquetas son de todo junto. Cada elemento es la ruta y
+/// sus extensiones de documento. `complete` es falso si alguna parte se quedó a medias; el tope de filas es común.
+pub fn scan_parts(parts: &[(String, Option<Vec<String>>)], task: &str, columns: Option<&HashMap<String, String>>) -> Res<DataStats> {
+    let mut acc = Acc { classification: task == "classification", ..Default::default() };
+    let mut complete = true;
+    for (path, extensions) in parts {
+        let before = acc.notes.len();
+        complete &= scan_into(&mut acc, path, task, extensions.as_deref(), columns)?;
+        if parts.len() > 1 {
+            let name = Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
+            for note in &mut acc.notes[before..] {
+                *note = format!("{name}: {note}");
+            }
+        }
+    }
+    Ok(acc.finish(complete))
+}
+
+/// Añade una ruta al acumulador y dice si la leyó entera.
+fn scan_into(acc: &mut Acc, path_text: &str, task: &str, extensions: Option<&[String]>, columns: Option<&HashMap<String, String>>) -> Res<bool> {
     let path = Path::new(path_text);
     let ocr = task == "ocr";
-    let mut acc = Acc { classification: task == "classification", ..Default::default() };
     if ocr {
         acc.ocr_root = Some(if path.is_dir() { path.to_path_buf() } else { path.parent().map(Path::to_path_buf).unwrap_or_default() });
         let mapped = |role: &str| columns.and_then(|c| c.get(role)).map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
@@ -223,7 +250,7 @@ pub fn scan(path_text: &str, task: &str, extensions: Option<&[String]>, columns:
     }
     if ocr && path.is_dir() {
         if let Some(meta) = metadata_file(path) {
-            return scan(&meta.to_string_lossy(), task, None, columns);
+            return scan_into(acc, &meta.to_string_lossy(), task, None, columns);
         }
         // Cada imagen con su texto al lado; las que no lo tienen cuentan como vacías (no se usan).
         let mut complete = true;
@@ -236,7 +263,7 @@ pub fn scan(path_text: &str, task: &str, extensions: Option<&[String]>, columns:
             let name = Value::String(image.to_string_lossy().to_string());
             acc.image_row(Some(&name), &text);
         }
-        return Ok(acc.finish(complete));
+        return Ok(complete);
     }
     if path.is_dir() {
         let files = text_files(path, extensions);
@@ -251,7 +278,7 @@ pub fn scan(path_text: &str, task: &str, extensions: Option<&[String]>, columns:
             read += text.len() as u64;
             acc.text(&text);
         }
-        return Ok(acc.finish(complete));
+        return Ok(complete);
     }
     let size = std::fs::metadata(path).map_err(|e| format!("{path_text}: {e}"))?.len();
     let kind = ext(path);
@@ -279,7 +306,8 @@ pub fn scan(path_text: &str, task: &str, extensions: Option<&[String]>, columns:
         }
         "json" => {
             if size > 300_000_000 {
-                return Ok(DataStats { note: Some("Fichero JSON muy grande: la revisión la hará el motor al entrenar".into()), ..Default::default() });
+                acc.notes.push("Fichero JSON muy grande: la revisión la hará el motor al entrenar".into());
+                return Ok(false);
             }
             let value: Value = serde_json::from_reader(BufReader::new(std::fs::File::open(path).map_err(err)?))
                 .map_err(|e| format!("El JSON no se puede leer: {e}"))?;
@@ -328,10 +356,13 @@ pub fn scan(path_text: &str, task: &str, extensions: Option<&[String]>, columns:
             }
             size <= MAX_BYTES
         }
-        "parquet" => return Ok(DataStats { note: Some("Parquet: la revisión la hará el motor al entrenar".into()), ..Default::default() }),
+        "parquet" => {
+            acc.notes.push("Parquet: la revisión la hará el motor al entrenar".into());
+            return Ok(false);
+        }
         other => return Err(format!("Formato no reconocido: .{other}")),
     };
-    Ok(acc.finish(complete))
+    Ok(complete)
 }
 
 #[cfg(test)]
@@ -413,5 +444,69 @@ mod tests {
         let folder = scan(dir.to_str().unwrap(), "ocr", None, Some(&columns)).unwrap();
         assert_eq!((folder.rows, folder.missing_images), (2, 1));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn several_parts_share_one_accumulator() {
+        let dir = std::env::temp_dir().join(format!("ket-stats-parts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.jsonl"), dir.join("b.jsonl"));
+        std::fs::write(&a, "{\"text\": \"uno\"}
+{\"text\": \"dos\"}
+").unwrap();
+        std::fs::write(&b, "{\"text\": \"dos\"}
+{\"text\": \"tres\"}
+{\"text\": \"cuatro\"}
+").unwrap();
+        let parts = vec![(a.to_string_lossy().to_string(), None), (b.to_string_lossy().to_string(), None)];
+        let stats = scan_parts(&parts, "cpt", None).unwrap();
+        assert_eq!((stats.rows, stats.duplicates), (5, 1));
+        assert!(stats.complete);
+        // una parte que no existe: error que la nombra
+        let missing = dir.join("no-esta.jsonl").to_string_lossy().to_string();
+        let error = scan_parts(&[parts[0].clone(), (missing, None)], "cpt", None).unwrap_err();
+        assert!(error.contains("no-esta.jsonl"), "{error}");
+        // una parte que no se revisa aporta una nota y no anula las demás; el resultado queda incompleto
+        let parquet = dir.join("x.parquet");
+        std::fs::write(&parquet, b"PAR1").unwrap();
+        let mixed = scan_parts(&[parts[0].clone(), (parquet.to_string_lossy().to_string(), None)], "cpt", None).unwrap();
+        assert_eq!(mixed.rows, 2);
+        assert!(!mixed.complete);
+        assert!(mixed.note.unwrap().contains("x.parquet: Parquet"));
+        // OCR: la columna elegida solo vale donde existe; en la otra parte se buscan los alias
+        std::fs::write(dir.join("a.png"), b"png").unwrap();
+        let (c, d) = (dir.join("c.jsonl"), dir.join("d.jsonl"));
+        std::fs::write(&c, "{\"img_path\": \"a.png\", \"transcript\": \"hola\"}
+").unwrap();
+        std::fs::write(&d, "{\"image\": \"a.png\", \"text\": \"adios\"}
+{\"image\": \"falta.png\", \"text\": \"x\"}
+").unwrap();
+        let columns: HashMap<String, String> = [("image", "img_path"), ("text", "transcript")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let ocr = scan_parts(&[(c.to_string_lossy().to_string(), None), (d.to_string_lossy().to_string(), None)], "ocr", Some(&columns)).unwrap();
+        assert_eq!((ocr.rows, ocr.images, ocr.missing_images, ocr.empty), (3, 3, 1, 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ocr_same_relative_name_in_two_parts_is_not_a_repeat() {
+        let base = std::env::temp_dir().join(format!("ket-stats-ocrdup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let row = "{\"file_name\":\"0001.png\",\"text\":\"TOTAL\"}\n";
+        let mut parts = Vec::new();
+        for name in ["a", "b"] {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("0001.png"), b"x").unwrap();
+            std::fs::write(dir.join("metadata.jsonl"), row).unwrap();
+            parts.push((dir.join("metadata.jsonl").to_string_lossy().to_string(), None));
+        }
+        let stats = scan_parts(&parts, "ocr", None).unwrap();
+        assert_eq!((stats.rows, stats.duplicates), (2, 0));
+        // dos filas iguales en la misma parte siguen contando como repetida
+        let twice = base.join("a").join("dup.jsonl");
+        std::fs::write(&twice, format!("{row}{row}")).unwrap();
+        let single = scan_parts(&[(twice.to_string_lossy().to_string(), None)], "ocr", None).unwrap();
+        assert_eq!((single.rows, single.duplicates), (2, 1));
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

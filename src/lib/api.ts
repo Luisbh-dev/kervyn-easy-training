@@ -71,10 +71,11 @@ export const api = {
   envSave: (env: SshEnv) => call<SshEnv>("env_save", { env }),
   envDelete: (id: string) => call<void>("env_delete", { id }),
   envCheck: (id: string) => call<SshEnv>("env_check", { id }),
-  dataStats: (path: string, task: Task, extensions: string[] | null = null, columns: Record<string, string> | null = null) =>
+  /** Revisión de todas las partes de los datos juntas (el núcleo las agrega). */
+  dataStats: (parts: { path: string; extensions?: string[] | null }[], task: Task, columns: Record<string, string> | null = null) =>
     call<DataStats>("data_stats", {
-      path, task, extensions: extensions?.length ? extensions : null,
-      columns: columns && Object.keys(columns).length ? columns : null,
+      parts: parts.map((p) => ({ path: p.path, extensions: p.extensions?.length ? p.extensions : null })),
+      task, columns: columns && Object.keys(columns).length ? columns : null,
     }),
 };
 
@@ -306,8 +307,8 @@ function mock(cmd: string, args?: Record<string, unknown>): unknown {
       return { repo: { id: String(args?.repo).replace(/^https?:\/\/[^/]+\//, ""), description: null, private: false, default_branch: "main", updated: null, url: "" },
         host: "https://github.com", branch: "main", branches: ["main", "dev", "datos-2026"] };
     case "git_fetch":
-      return { path: "/app/repos/github/Luisbh-dev__facturas-ocr/main", provider: args?.provider ?? "github", repo: String(args?.repo), branch: String(args?.branch ?? "main"),
-        commit: "6d58f5b1c2e3", files: 1284, size_mb: 86.2, data_files: ["datos/train.jsonl", "datos/eval.jsonl", "tablas/etiquetas.csv"],
+      return { path: `/app/repos/${String(args?.provider ?? "github")}/${String(args?.repo).replace(/^https?:\/\/[^/]+\//, "").replace(/\//g, "__")}/${String(args?.branch ?? "main")}-abc1234`, provider: args?.provider ?? "github", repo: String(args?.repo), branch: String(args?.branch ?? "main"),
+        commit: "abc12345c2e3", files: 1284, size_mb: 86.2, data_files: ["datos/train.jsonl", "datos/eval.jsonl", "tablas/etiquetas.csv"],
         image_folders: [["recortes/lineas", 912], ["recortes/tablas", 148]], extensions: [["png", 1060], ["txt", 1060], ["md", 14], ["py", 9], ["jsonl", 2]], lfs_pointers: 0 };
     case "git_whoami":
       return "Luisbh-dev";

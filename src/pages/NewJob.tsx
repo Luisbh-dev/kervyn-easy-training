@@ -7,6 +7,7 @@ import { CAUSAL, completeDraft, estimateSteps, estimateVram, ocrFamily, usesAdap
 import { useEstimate } from "../lib/estimate";
 import * as f from "../lib/format";
 import type { Draft } from "../lib/types";
+import { dataParts, partName, partsConflict as findConflict } from "../lib/parts";
 import { Leader, Notice, Panel, Segmented, Spinner } from "../components/ui";
 import { ModelStep } from "./ModelStep";
 import { DataStep } from "./DataStep";
@@ -19,7 +20,8 @@ const STEPS: Key[] = ["wiz.model", "wiz.data", "wiz.train", "wiz.compute", "wiz.
 const OCR_WHAT: Record<string, Key> = { auto: "data.ocrAuto", text: "data.ocrText", table: "data.ocrTable", formula: "data.ocrFormula" };
 
 /** Lo que falta en cada paso (vacío = se puede seguir). */
-export function missing(draft: Draft): string[][] {
+/** `conflict`: el texto (ya traducido) de «las partes no se pueden juntar», o null. */
+export function missing(draft: Draft, conflict: string | null = null): string[][] {
   const target = draft.target;
   const where: string[] = [];
   if (target.kind === "ssh" && !target.host) where.push("servidor");
@@ -27,7 +29,7 @@ export function missing(draft: Draft): string[][] {
   if (target.kind === "vast" && !target.offer_id) where.push("oferta de Vast.ai");
   return [
     draft.model.id ? [] : ["modelo"],
-    draft.data.train ? [] : ["datos"],
+    draft.data.train ? (conflict ? [conflict] : []) : ["datos"],
     [...(draft.name.trim() ? [] : ["nombre"]), ...(draft.output.push_to_hub && !draft.output.push_to_hub.repo.includes("/") ? ["repositorio de Hugging Face"] : [])],
     where,
     [],
@@ -37,10 +39,14 @@ export function missing(draft: Draft): string[][] {
 export function NewJob() {
   const t = useT();
   const { step, setStep, draft, resetDraft, openRun, mode, setMode } = useStore();
-  const gaps = missing(draft);
+  const partSamples = useStore((s) => s.partSamples);
+  const gaps = missing(draft, findConflict(draft, partSamples) ? t("parts.missing") : null);
   const where = draft.target.kind === "ssh" && draft.target.name ? draft.target.name : t(`compute.${draft.target.kind}` as const);
   // Con un repositorio de Git se muestra su nombre, no la carpeta de la app
-  const dataName = draft.data.source === "git" && draft.data.repo ? (draft.data.repo.repo.split("/").pop() ?? "") : draft.data.train ? f.basename(draft.data.train) : "";
+  const dataParts_ = dataParts(draft.data);
+  const dataName = draft.data.source === "git" && draft.data.repo
+    ? (draft.data.repo.repo.split("/").pop() ?? "") + (dataParts_.length > 1 ? ` +${dataParts_.length - 1}` : "")
+    : draft.data.train ? f.basename(draft.data.train) : "";
   const summary = [draft.model.id.split("/").pop(), dataName, t(`method.${draft.method}` as const), where, ""];
   return (
     <div className="page fade-in">
@@ -86,7 +92,10 @@ function Review({ onLaunched }: { onLaunched: (id: string) => void }) {
   const advanced = mode === "advanced";
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const gaps = missing(draft).flat();
+  const partSamples = useStore((s) => s.partSamples);
+  const gaps = missing(draft, findConflict(draft, partSamples) ? t("parts.missing") : null).flat();
+  const parts = dataParts(draft.data);
+  const gitNames = parts.map(partName);
   const estimate = estimateVram(model?.params ?? null, draft.task, draft.method, draft.train, draft.lora.r);
   const trainRows = rows ? Math.min(Math.round(rows * (draft.data.eval ? 1 : 1 - draft.data.eval_fraction)), draft.data.max_rows ?? Infinity) : null;
   const steps = estimateSteps(trainRows, draft.train);
@@ -119,8 +128,9 @@ function Review({ onLaunched }: { onLaunched: (id: string) => void }) {
           <Leader k={t("train.method")} v={`${t(`method.${draft.method}` as const)}${draft.method !== "full" ? ` · r ${draft.lora.r}` : ""}`} />
           <hr className="rule" />
           <Leader k={t("wiz.data")} v={draft.data.train ? (draft.data.source === "hub" ? draft.data.train
+            : draft.data.source === "git" && parts.length > 1 ? t("parts.reviewMany", { n: parts.length, names: gitNames.join(", ") })
             : draft.data.source === "git" ? t("git.from", { repo: draft.data.repo?.repo ?? f.basename(draft.data.train), branch: draft.data.repo?.branch ?? "" })
-            : f.basename(draft.data.train)) : "—"} title={draft.data.train} />
+            : f.basename(draft.data.train)) : "—"} title={parts.map((p) => p.train).join(", ") || draft.data.train} />
           {draft.task === "ocr" && <Leader k={t("data.ocrWhat")} v={t(OCR_WHAT[draft.train.ocr_task] ?? "data.ocrAuto")} />}
           <Leader k={t("data.detected")} v={draft.data.format} />
           <Leader k={t("data.rowsLabel")} v={rows != null ? rows.toLocaleString() : "—"} />
@@ -163,9 +173,9 @@ function Review({ onLaunched }: { onLaunched: (id: string) => void }) {
         )}
         {cloud && <Notice tone="warn">{t("review.cloudNote")}</Notice>}
         {draft.task === "ocr" && (draft.data.source === "local" || draft.data.source === "git") && target.kind !== "local"
-          && /\.(jsonl?|csv|tsv)$/i.test(draft.data.train) && (
-          <Notice tone="warn"><span className="small">{t("review.ocrUpload", { dir: draft.data.train.replace(/[\\/][^\\/]*$/, "") || draft.data.train })}</span></Notice>
-        )}
+          && parts.filter((p) => /\.(jsonl?|csv|tsv)$/i.test(p.train)).map((p) => (
+            <Notice key={p.train} tone="warn"><span className="small">{t("review.ocrUpload", { dir: p.train.replace(/[\\/][^\\/]*$/, "") || p.train })}</span></Notice>
+          ))}
         {error && <Notice tone="danger"><span className="small mono" style={{ whiteSpace: "pre-wrap" }}>{error}</span></Notice>}
         <button className="btn primary" style={{ height: 44 }} disabled={gaps.length > 0 || launching} onClick={launch}>
           {launching ? <Spinner /> : <Rocket size={16} />}{t("wiz.launch")}

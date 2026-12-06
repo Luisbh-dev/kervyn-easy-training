@@ -5,6 +5,7 @@ import { api, REPO_EXTENSIONS, type GitProvider } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import type { GitFetched, GitOrigin, GitRepo, Task } from "../lib/types";
+import { joinPath } from "../lib/parts";
 import { Badge, Field, Notice, Segmented, Spinner } from "./ui";
 
 export interface GitChoice { path: string; kind: "repo" | "file" | "images"; extensions: string[]; origin: GitOrigin }
@@ -16,16 +17,13 @@ function errText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
 }
 
-function joinPath(base: string, rel: string): string {
-  return `${base.replace(/[\\/]+$/, "")}/${rel.replace(/^[\\/]+/, "")}`;
-}
-
-export function GitSource({ task, value, onPick }: { task: Task; value: GitOrigin | null; onPick: (choice: GitChoice) => void }) {
+/** Selector de repositorios: cada vez que se pulsa el botón final se entrega una parte (`onPick`); `addLabel` es el texto de ese botón. */
+export function GitSource({ task, addLabel, onPick }: { task: Task; addLabel: string; onPick: (choice: GitChoice) => void }) {
   const t = useT();
   const gitlabHost = useStore((s) => s.gitlabHost);
   const go = useStore((s) => s.go);
 
-  const [provider, setProvider] = useState<GitProvider>(value?.provider ?? "github");
+  const [provider, setProvider] = useState<GitProvider>("github");
   const host = provider === "gitlab" ? (gitlabHost || null) : null;
 
   const [repos, setRepos] = useState<GitRepo[] | null>(null);
@@ -145,22 +143,6 @@ export function GitSource({ task, value, onPick }: { task: Task; value: GitOrigi
     }
   };
 
-  // Volver a bajar lo que ya venía en el borrador: preselecciona servicio, repositorio y rama.
-  const refetch = async () => {
-    if (!value) return;
-    // si el repositorio era de otro servidor, la dirección lo lleva
-    const address = value.host && !/^https?:\/\//.test(value.repo) ? `${value.host.replace(/\/+$/, "")}/${value.repo}` : value.repo;
-    openSeq.current++;
-    setOpening(false); // la apertura que estuviera en marcha queda descartada: que no deje el indicador girando
-    setOpenError(null);
-    setProvider(value.provider);
-    setRepo(address);
-    setRepoHost(value.host);
-    setBranch(value.branch);
-    setBranches((b) => (b.includes(value.branch) ? b : [value.branch, ...b]));
-    await fetchBranch(address, value.branch, value.provider);
-  };
-
   const parsedExts = () => extText.split(/[,\s]+/).map((e) => e.trim().replace(/^\./, "").toLowerCase()).filter(Boolean);
 
   // Lo elegido (si la tarea cambió y ya no vale, la primera opción de la tarea).
@@ -186,14 +168,6 @@ export function GitSource({ task, value, onPick }: { task: Task; value: GitOrigi
         <Segmented<GitProvider> value={provider} onChange={changeProvider}
           options={[{ value: "github", label: "GitHub" }, { value: "gitlab", label: "GitLab" }]} />
       </Field>
-
-      {value && !fetched && !fetching && (
-        <div className="row wrap" style={{ alignItems: "center" }}>
-          <span className="small">{t("git.from", { repo: value.repo, branch: value.branch })}</span>
-          {value.commit && <span className="small mono muted">{value.commit.slice(0, 7)}</span>}
-          <button className="btn small" onClick={refetch}>{t("git.refetch")}</button>
-        </div>
-      )}
 
       <Field label={t("git.mine")}>
         {noToken ? (
@@ -306,7 +280,7 @@ export function GitSource({ task, value, onPick }: { task: Task; value: GitOrigi
           )}
 
           <div className="row">
-            <button className="btn primary" disabled={!ready} onClick={() => ready && onPick(ready)}>{t("examples.use")}</button>
+            <button className="btn primary" disabled={!ready} onClick={() => ready && onPick(ready)}>{addLabel}</button>
           </div>
         </div>
       )}
