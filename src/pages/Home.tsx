@@ -13,7 +13,7 @@ import chipLayers from "../assets/kervyn-mark-capas-on-dark.svg";
 
 export function Home() {
   const t = useT();
-  const { system, engine, setEngine, go, resetDraft, edit, openRun } = useStore();
+  const { system, engine, setEngine, go, resetDraft, edit, openRun, setModel } = useStore();
   const [jobs, setJobs] = useState<JobMeta[]>([]);
   const [kervyn, setKervyn] = useState<ModelSummary[] | null>(null);
   const [installing, setInstalling] = useState(false);
@@ -47,7 +47,10 @@ export function Home() {
     resetDraft();
     const task = model.tasks[0] ?? "sft";
     edit((d) => ({ ...d, task, method: task === "sft" || task === "cpt" ? "lora" : "full", model: { ...d.model, id: model.id },
-      train: defaultTrain(task, task === "sft" || task === "cpt" ? "lora" : "full", model.params) }));
+      train: defaultTrain(task, task === "sft" || task === "cpt" ? "lora" : "full", model.params),
+      name: `${model.id.split("/").pop()?.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${task}` }));
+    // la ficha del modelo (arquitectura, plantilla de chat…): sin ella el asistente no sabe, p. ej., que es un Kervyn OCR
+    api.hfModel(model.id).then((detail) => { if (useStore.getState().draft.model.id === model.id) setModel(detail); }).catch(() => undefined);
     go("new");
   };
 
@@ -69,7 +72,7 @@ export function Home() {
         <div className="families">
           <span><i className="dot dev" />{t("task.sft")} · {t("task.cpt")}</span>
           <span><i className="dot embed" />{t("task.embeddings")} · {t("task.reranker")}</span>
-          <span><i className="dot data" />{t("task.classification")}</span>
+          <span><i className="dot data" />{t("task.classification")} · {t("task.ocr")}</span>
         </div>
       </section>
 

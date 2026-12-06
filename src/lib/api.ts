@@ -2,8 +2,11 @@
 // con datos de ejemplo, para poder ver todas las pantallas sin GPU ni claves.
 
 import type {
-  CloudGpu, DataStats, Draft, EngineStatus, FilePreview, JobEvent, JobMeta, ModelDetail, ModelSummary, RemoteInfo, SshEnv, SystemInfo, Task,
+  CloudGpu, DataStats, Draft, EngineStatus, FilePreview, GitFetched, GitRepo, JobEvent, JobMeta, ModelDetail, ModelSummary, RemoteInfo, SshEnv,
+  SystemInfo, Task,
 } from "./types";
+
+export type GitProvider = "github" | "gitlab";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -34,7 +37,9 @@ export const api = {
   hfDatasetPreview: (id: string, config: string | null, split: string | null) =>
     call<{ columns: string[]; rows: Record<string, unknown>[]; config: string; split: string; splits: { config: string; split: string }[] }>(
       "hf_dataset_preview", { id, config, split }),
-  previewFile: (path: string, limit = 8) => call<FilePreview>("preview_file", { path, limit }),
+  /** `task` = "ocr": imágenes con su texto (y miniaturas); `extensions`: qué ficheros de una carpeta son documentos. */
+  previewFile: (path: string, limit = 8, task: Task | null = null, extensions: string[] | null = null) =>
+    call<FilePreview>("preview_file", { path, limit, task, extensions: extensions?.length ? extensions : null }),
   engineInspect: (draft: Draft) => call<Record<string, unknown>>("engine_inspect", { draft }),
   jobCreate: (draft: Draft) => call<JobMeta>("job_create", { draft }),
   jobStart: (id: string) => call<JobMeta>("job_start", { id }),
@@ -44,6 +49,15 @@ export const api = {
   jobDelete: (id: string) => call<void>("job_delete", { id }),
   jobReattach: (id: string) => call<void>("job_reattach", { id }),
   jobGenerate: (id: string, prompt: string, tuned: boolean) => call<{ text: string }>("job_generate", { id, prompt, tuned }),
+  /** Lo que lee el OCR base (`tuned` = false) o el ajustado en una imagen o un PDF. */
+  jobOcr: (id: string, path: string, tuned: boolean, mode: "page" | "block", task: "text" | "table" | "formula" = "text") =>
+    call<{ text: string }>("job_ocr", { id, path, tuned, mode, task }),
+  gitRepos: (provider: GitProvider, host: string | null, query = "") => call<GitRepo[]>("git_repos", { provider, host, query }),
+  gitBranches: (provider: GitProvider, host: string | null, repo: string) =>
+    call<{ repo: GitRepo; host: string; branch: string | null; branches: string[] }>("git_branches", { provider, host, repo }),
+  gitFetch: (provider: GitProvider, host: string | null, repo: string, branch: string | null) =>
+    call<GitFetched>("git_fetch", { provider, host, repo, branch }),
+  gitWhoami: (provider: GitProvider, host: string | null) => call<string>("git_whoami", { provider, host }),
   sshProbe: (host: string, port: number, user: string, key: string | null) => call<RemoteInfo>("ssh_probe", { host, port, user, key }),
   runpodGpus: (cloud: string, region: string) => call<CloudGpu[]>("runpod_gpus", { cloud, region }),
   runpodBalance: () => call<number>("runpod_balance"),
@@ -57,8 +71,16 @@ export const api = {
   envSave: (env: SshEnv) => call<SshEnv>("env_save", { env }),
   envDelete: (id: string) => call<void>("env_delete", { id }),
   envCheck: (id: string) => call<SshEnv>("env_check", { id }),
-  dataStats: (path: string, task: Task) => call<DataStats>("data_stats", { path, task }),
+  dataStats: (path: string, task: Task, extensions: string[] | null = null, columns: Record<string, string> | null = null) =>
+    call<DataStats>("data_stats", {
+      path, task, extensions: extensions?.length ? extensions : null,
+      columns: columns && Object.keys(columns).length ? columns : null,
+    }),
 };
+
+/** Extensiones de texto y código que se leen de un repositorio, de partida. */
+export const REPO_EXTENSIONS = ["md", "txt", "rst", "py", "js", "jsx", "ts", "tsx", "rs", "go", "java", "kt", "c", "h", "cpp", "hpp", "cs", "rb", "php",
+  "swift", "sql", "sh", "yaml", "yml", "toml", "html", "css", "vue", "svelte"];
 
 /** Ficheros soltados sobre la ventana (arrastrar y soltar). `hover` avisa mientras se arrastra por encima. */
 export async function onFileDrop(handler: (paths: string[]) => void, hover: (over: boolean) => void): Promise<Unlisten> {
@@ -93,14 +115,23 @@ export async function requestAttention() {
   if (!(await window.isFocused().catch(() => true))) await window.requestUserAttention(UserAttentionType.Informational).catch(() => undefined);
 }
 
-export async function pickFile(directory = false): Promise<string | null> {
-  if (!inTauri) return directory ? "/datos/corpus" : "/datos/conversaciones.jsonl";
+export async function pickFile(directory = false, ocr = false): Promise<string | null> {
+  if (!inTauri) return directory ? (ocr ? "/datos/recortes" : "/datos/corpus") : ocr ? "/datos/recortes/etiquetas.jsonl" : "/datos/conversaciones.jsonl";
   const { open } = await import("@tauri-apps/plugin-dialog");
   const result = await open({
     multiple: false,
     directory,
-    filters: directory ? undefined : [{ name: "Datos", extensions: ["jsonl", "json", "csv", "tsv", "parquet", "txt", "md"] }],
+    filters: directory ? undefined : [{ name: "Datos", extensions: ocr ? ["jsonl", "json", "csv", "tsv", "parquet"] : ["jsonl", "json", "csv", "tsv", "parquet", "txt", "md"] }],
   });
+  return typeof result === "string" ? result : null;
+}
+
+/** Una imagen o un PDF (para probar un OCR). */
+export async function pickImage(): Promise<string | null> {
+  if (!inTauri) return "/datos/factura.pdf";
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const result = await open({ multiple: false, directory: false,
+    filters: [{ name: "Imagen o PDF", extensions: ["png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp", "gif", "pdf"] }] });
   return typeof result === "string" ? result : null;
 }
 
@@ -133,6 +164,29 @@ const kervynModels: ModelSummary[] = [
     likes: 21, params: 110_000_000, license: "apache-2.0", gated: false, private: false, updated: "2026-11-15", kervyn: true, tasks: ["embeddings"] },
   { id: "Kervyn-AI/Kervyn-Rerank-100M-Preview", author: "Kervyn-AI", pipeline: "text-ranking", library: "sentence-transformers", downloads: 960,
     likes: 14, params: 104_000_000, license: "apache-2.0", gated: false, private: false, updated: "2026-11-15", kervyn: true, tasks: ["reranker"] },
+  { id: "Kervyn-AI/Kervyn-OCR-130M-Preview", author: "Kervyn-AI", pipeline: "image-to-text", library: null, downloads: 420,
+    likes: 9, params: 132_525_600, license: "apache-2.0", gated: false, private: false, updated: "2026-12-01", kervyn: true, tasks: ["ocr"] },
+];
+
+const ocrModels: ModelSummary[] = [
+  { id: "lightonai/LightOnOCR-2-1B", author: "lightonai", pipeline: "image-text-to-text", library: "transformers", downloads: 180_000, likes: 320,
+    params: 1_010_000_000, license: "apache-2.0", gated: false, private: false, updated: "2026-10-02", kervyn: false, tasks: ["ocr", "sft"] },
+  { id: "microsoft/trocr-base-printed", author: "microsoft", pipeline: "image-to-text", library: "transformers", downloads: 240_000, likes: 190,
+    params: 334_000_000, license: null, gated: false, private: false, updated: "2024-05-27", kervyn: false, tasks: ["ocr"] },
+];
+
+/** Una «imagen» de ejemplo para la vista en el navegador: un SVG con el texto pintado. */
+function sampleImage(text: string, width = 360, height = 44): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#fbfaf6"/>`
+    + `<text x="10" y="${height / 2 + 6}" font-family="Georgia, serif" font-size="17" fill="#1a1a1a">${text}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+const ocrSamples = [
+  ["linea-001.png", "Resolución de 12 de marzo de 2025, de la Dirección General"],
+  ["linea-002.png", "Total a pagar: 1.284,40 € (IVA incluido)"],
+  ["tabla-001.png", "| Concepto | Importe |\n|---|---|\n| Base | 1.061,49 |\n| IVA 21 % | 222,91 |"],
+  ["formula-001.png", "$$E = mc^2$$"],
 ];
 
 const hubModels: ModelSummary[] = [
@@ -173,6 +227,10 @@ const mockJobs: JobMeta[] = [
     status: "done", stage: "saving", started: "2026-11-28T09:31:00Z", finished: "2026-11-28T10:12:00Z", summary: { final_loss: 0.214, steps: 1250, kind: "model" },
     error: null, cloud: { provider: "runpod", id: "abc123", price_hour: 0.69, created: "2026-11-28T09:31:00Z", deleted: true, gpu: "RTX 4090", ssh_host: null, ssh_port: null },
     remote_dir: null, downloaded: true },
+  { id: "20261205-1840-facturas-ocr", name: "facturas-ocr", created: "2026-12-05T18:40:00Z", task: "ocr", model: "Kervyn-AI/Kervyn-OCR-130M-Preview",
+    method: "full", target: { kind: "local" }, status: "done", stage: "saving", started: "2026-12-05T18:40:20Z", finished: "2026-12-05T19:02:00Z",
+    summary: { final_loss: 0.318, eval_loss: 0.402, steps: 360, kind: "model", family: "kervyn-ocr", cer_before: 0.0712, cer: 0.0143, train_runtime_s: 1290 },
+    error: null, cloud: null, remote_dir: null, downloaded: false },
 ];
 
 const a100 = { vendor: "NVIDIA", name: "NVIDIA A100-SXM4-80GB", memory_gb: 80, driver: "550.54", cuda: "12.4", supported: true, note: null };
@@ -190,6 +248,11 @@ function mock(cmd: string, args?: Record<string, unknown>): unknown {
     case "env_list":
       return mockEnvs;
     case "data_stats":
+      if (args?.task === "ocr") {
+        return { rows: 1072, complete: true, empty: 12, invalid: 0, duplicates: 3, tokens_mean: 14.2, tokens_p50: 12, tokens_p95: 41, tokens_max: 188, tokens_total: 15_222,
+          over: [[64, 9], [128, 2], [256, 0], [512, 0], [1024, 0], [2048, 0], [4096, 0], [8192, 0], [16384, 0], [32768, 0]], no_reply: 0, conversations: 0, turns_mean: 0,
+          labels: [], label_kinds: 0, note: null, images: 1072, missing_images: 0 };
+      }
       return { rows: 5040, complete: true, empty: 0, invalid: 0, duplicates: 37, tokens_mean: 412.6, tokens_p50: 318, tokens_p95: 1182, tokens_max: 4096,
         tokens_total: 2_079_500, over: [[64, 5040], [128, 4790], [256, 3210], [512, 1350], [1024, 410], [2048, 9], [4096, 0], [8192, 0], [16384, 0], [32768, 0]],
         no_reply: 3, conversations: 5040, turns_mean: 3.4, labels: [], label_kinds: 0, note: null };
@@ -216,18 +279,49 @@ function mock(cmd: string, args?: Record<string, unknown>): unknown {
       return { uv: "uv 0.13.8", env: "C:\\Users\\yo\\AppData\\Roaming\\ai.kervyn.easytraining\\python\\env", ready: true,
         detect: { torch: "2.15.0+cu128", cuda: true, devices: [{ name: "NVIDIA GeForce RTX 4090", memory_gb: 24 }] }, message: null };
     case "secrets_status":
-      return { hf_token: { set: true, masked: "hf_x…9QzA" }, runpod_api_key: { set: true, masked: "rpa_…K2Lm" }, vast_api_key: { set: false } };
+      return { hf_token: { set: true, masked: "hf_x…9QzA" }, runpod_api_key: { set: true, masked: "rpa_…K2Lm" }, vast_api_key: { set: false },
+        github_token: { set: true, masked: "ghp_…7XkQ" }, gitlab_token: { set: false } };
     case "hf_kervyn":
       return kervynModels;
     case "hf_search": {
       const q = String(args?.query ?? "").toLowerCase();
-      return hubModels.filter((m) => !q || m.id.toLowerCase().includes(q));
+      const pool = args?.task === "ocr" ? ocrModels : hubModels;
+      return pool.filter((m) => !q || m.id.toLowerCase().includes(q));
     }
     case "hf_model": {
-      const found = [...kervynModels, ...hubModels].find((m) => m.id === args?.id) ?? hubModels[0];
-      return { ...found, architectures: ["Qwen2ForCausalLM"], model_type: "qwen2", has_chat_template: true, size_gb: 3.1, card_excerpt: null };
+      const found = [...kervynModels, ...hubModels, ...ocrModels].find((m) => m.id === args?.id) ?? hubModels[0];
+      const kind = found.id.includes("Kervyn-OCR") ? { architectures: [], model_type: "kervyn-ocr", has_chat_template: false, size_gb: 0.5 }
+        : found.id.includes("trocr") ? { architectures: ["VisionEncoderDecoderModel"], model_type: "vision-encoder-decoder", has_chat_template: false, size_gb: 1.3 }
+        : found.tasks.includes("ocr") ? { architectures: ["Qwen2VLForConditionalGeneration"], model_type: "qwen2_vl", has_chat_template: true, size_gb: 2.1 }
+        : { architectures: ["Qwen2ForCausalLM"], model_type: "qwen2", has_chat_template: true, size_gb: 3.1 };
+      return { ...found, ...kind, card_excerpt: null };
     }
+    case "git_repos":
+      return [
+        { id: "Luisbh-dev/kervyn-docs", description: "Documentación de Kervyn", private: true, default_branch: "main", updated: "2026-12-04T10:00:00Z", url: "https://github.com/Luisbh-dev/kervyn-docs" },
+        { id: "Luisbh-dev/facturas-ocr", description: "Recortes de facturas con su transcripción", private: true, default_branch: "main", updated: "2026-12-01T18:20:00Z", url: "https://github.com/Luisbh-dev/facturas-ocr" },
+        { id: "Luisbh-dev/kervyn-easy-training", description: "Ajuste fino de modelos, fácil y gráfico", private: false, default_branch: "main", updated: "2026-11-30T12:00:00Z", url: "https://github.com/Luisbh-dev/kervyn-easy-training" },
+      ].filter((r) => !args?.query || r.id.toLowerCase().includes(String(args.query).toLowerCase()));
+    case "git_branches":
+      return { repo: { id: String(args?.repo).replace(/^https?:\/\/[^/]+\//, ""), description: null, private: false, default_branch: "main", updated: null, url: "" },
+        host: "https://github.com", branch: "main", branches: ["main", "dev", "datos-2026"] };
+    case "git_fetch":
+      return { path: "/app/repos/github/Luisbh-dev__facturas-ocr/main", provider: args?.provider ?? "github", repo: String(args?.repo), branch: String(args?.branch ?? "main"),
+        commit: "6d58f5b1c2e3", files: 1284, size_mb: 86.2, data_files: ["datos/train.jsonl", "datos/eval.jsonl", "tablas/etiquetas.csv"],
+        image_folders: [["recortes/lineas", 912], ["recortes/tablas", 148]], extensions: [["png", 1060], ["txt", 1060], ["md", 14], ["py", 9], ["jsonl", 2]], lfs_pointers: 0 };
+    case "git_whoami":
+      return "Luisbh-dev";
+    case "job_ocr":
+      return { text: args?.tuned ? "Resolución de 12 de marzo de 2025, de la Dirección General de Tributos." : "Resolucion de 12 de rnarzo de 2025, de la Direccion General de Tributes." };
     case "preview_file":
+      if (args?.task === "ocr") {
+        return { path: String(args?.path), kind: "images", size_mb: 0, columns: ["image", "text"], total_rows: 1060, note: "Cada imagen con su texto al lado es un ejemplo",
+          rows: ocrSamples.map(([image, text]) => ({ image, text })), images: ocrSamples.map(([name, text]) => ({ name, text, src: sampleImage(text.split("\n")[0].replace(/[|$]/g, " ").trim()) })) };
+      }
+      if (args?.extensions) {
+        return { path: String(args?.path), kind: "folder", size_mb: 0, columns: ["text"], total_rows: 214, note: "Cada fichero .md, .py, .ts… es un documento", images: [],
+          rows: [{ text: "# Kervyn\n\nModelos propios en español…", _file: "README.md" }, { text: "def entrenar(config):\n    …", _file: "src/entrenar.py" }] };
+      }
       return { path: String(args?.path), kind: "jsonl", size_mb: 7.4, columns: ["messages"], total_rows: 5040, note: null,
         rows: [
           { messages: [{ role: "system", content: "Eres el asistente de soporte de Acme." }, { role: "user", content: "¿Cómo cambio mi contraseña?" },

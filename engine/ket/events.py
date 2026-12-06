@@ -59,4 +59,7 @@ def hint_for(exc: BaseException) -> str:
         return "Este modelo trae código propio: activa «Confiar en el código del modelo» solo si te fías de su autor."
     if "no space left" in text:
         return "No queda espacio en disco. Libera espacio o elige otra carpeta de trabajo."
+    if "no encuentro la imagen" in text or "cannot identify image file" in text:
+        return ("Alguna imagen no está donde dicen los datos o no se puede abrir. Las rutas relativas se buscan desde la carpeta "
+                "del fichero de datos; si entrenas en otra máquina, se sube esa carpeta entera.")
     return ""

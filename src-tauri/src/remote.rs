@@ -161,7 +161,7 @@ pub async fn run_remote(app: AppHandle, id: String, ssh: Ssh) -> Res<()> {
     let dir = job_dir(&app, &id)?;
     let remote = remote_dir(&id);
     note(&app, &id, "stage", json!({"stage": "uploading", "detail": format!("{}@{}", ssh.user, ssh.host)}));
-    let made = ssh.exec(&format!("mkdir -p {remote}/engine {remote}/data {remote}/output && echo ok")).await?;
+    let made = ssh.exec(&format!("mkdir -p {remote}/engine {remote}/data/eval {remote}/output && echo ok")).await?;
     if made.code != 0 {
         return Err(friendly_ssh_error(&made.stderr));
     }
@@ -174,9 +174,15 @@ pub async fn run_remote(app: AppHandle, id: String, ssh: Ssh) -> Res<()> {
     let staged = dir.join("job.remote.json");
     std::fs::write(&staged, serde_json::to_string_pretty(&remote_job(&job)).map_err(err)?).map_err(err)?;
     ssh.upload(&[staged.as_path()], &format!("{remote}/job.json")).await?;
-    for (_, path) in crate::jobs::local_data_files(&job) {
-        note(&app, &id, "log", json!({"level": "info", "message": format!("Subiendo {}", path.display())}));
-        ssh.upload(&[path.as_path()], &format!("{remote}/data/")).await?;
+    let mut sent: Vec<PathBuf> = vec![];
+    for upload in crate::jobs::uploads(&job) {
+        if sent.contains(&upload.local) {
+            continue; // entrenamiento y evaluación en la misma carpeta (OCR): se sube una vez
+        }
+        note(&app, &id, "log", json!({"level": "info", "message": format!("Subiendo {}", upload.local.display())}));
+        let target = if upload.dir.is_empty() { format!("{remote}/data/") } else { format!("{remote}/data/{}/", upload.dir) };
+        ssh.upload(&[upload.local.as_path()], &target).await?;
+        sent.push(upload.local);
     }
     if let Ok(Some(token)) = crate::secrets::get("hf_token") {
         let secret = dir.join("secrets.env");

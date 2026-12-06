@@ -6,6 +6,7 @@ mod cloud;
 mod engine;
 mod envs;
 mod files;
+mod git;
 mod hf;
 mod jobs;
 mod remote;
@@ -14,6 +15,7 @@ mod stats;
 mod system;
 mod util;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
@@ -89,15 +91,41 @@ async fn hf_dataset_preview(id: String, config: Option<String>, split: Option<St
     hf::dataset_preview(&id, config.as_deref(), split.as_deref(), hf_token().as_deref()).await
 }
 
+/// Vista previa de un fichero o carpeta de datos. `task` = `ocr`: imágenes con su texto (y miniaturas); `extensions`:
+/// qué ficheros de una carpeta son documentos (los de un repositorio).
 #[tauri::command]
-fn preview_file(path: String, limit: Option<usize>) -> Res<files::FilePreview> {
-    files::preview(&path, limit.unwrap_or(8))
+async fn preview_file(path: String, limit: Option<usize>, task: Option<String>, extensions: Option<Vec<String>>) -> Res<files::FilePreview> {
+    tauri::async_runtime::spawn_blocking(move || files::preview(&path, limit.unwrap_or(8), task.as_deref(), extensions.as_deref()))
+        .await.map_err(util::err)?
 }
 
-/// Revisión del fichero de datos (filas repetidas, vacías, longitud en tokens, etiquetas), en un hilo aparte.
+/// Revisión del fichero de datos (filas repetidas, vacías, longitud en tokens, etiquetas, imágenes), en un hilo aparte.
 #[tauri::command]
-async fn data_stats(path: String, task: String) -> Res<stats::DataStats> {
-    tauri::async_runtime::spawn_blocking(move || stats::scan(&path, &task)).await.map_err(util::err)?
+async fn data_stats(path: String, task: String, extensions: Option<Vec<String>>, columns: Option<HashMap<String, String>>) -> Res<stats::DataStats> {
+    tauri::async_runtime::spawn_blocking(move || stats::scan(&path, &task, extensions.as_deref(), columns.as_ref())).await.map_err(util::err)?
+}
+
+// ---------------------------------------------------------------------------------------------- GitHub y GitLab
+
+#[tauri::command]
+async fn git_repos(provider: String, host: Option<String>, query: Option<String>) -> Res<Vec<git::Repo>> {
+    git::repos(&provider, host.as_deref(), query.as_deref().unwrap_or("")).await
+}
+
+#[tauri::command]
+async fn git_branches(provider: String, host: Option<String>, repo: String) -> Res<Value> {
+    git::branches(&provider, host.as_deref(), &repo).await
+}
+
+/// Baja una rama del repositorio a la carpeta de la aplicación (sustituye la anterior) y dice qué hay dentro.
+#[tauri::command]
+async fn git_fetch(app: AppHandle, provider: String, host: Option<String>, repo: String, branch: Option<String>) -> Res<git::Fetched> {
+    git::fetch(&app, &provider, host.as_deref(), &repo, branch.as_deref()).await
+}
+
+#[tauri::command]
+async fn git_whoami(provider: String, host: Option<String>) -> Res<String> {
+    git::whoami(&provider, host.as_deref()).await
 }
 
 /// Vista previa con el motor (formato detectado y filas normalizadas, como las verá el entrenamiento).
@@ -160,6 +188,7 @@ async fn job_reattach(app: AppHandle, id: String) -> Res<()> {
 /// Respuesta del modelo base y del ajustado al mismo mensaje (solo trabajos con el resultado en esta máquina).
 #[tauri::command]
 async fn job_generate(app: AppHandle, id: String, prompt: String, tuned: bool) -> Res<Value> {
+    engine::ensure_current(&app).await?;
     let meta = jobs::load_meta(&app, &id)?;
     let output = jobs::job_dir(&app, &id)?.join("output");
     let mut args: Vec<String> = vec!["generate".into(), "--prompt".into(), prompt];
@@ -175,6 +204,47 @@ async fn job_generate(app: AppHandle, id: String, prompt: String, tuned: bool) -
         }
     } else {
         args.extend(["--model".into(), meta.model.clone()]);
+    }
+    let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    engine::engine_json(&app, &refs).await
+}
+
+/// Lo que lee el modelo de OCR base o el ajustado en una imagen o un PDF (solo con el resultado en esta máquina).
+/// `mode`: `page` (la página entera) o `block` (la imagen como un solo recorte de texto); `task`: `text`, `table` o
+/// `formula` (solo en modo `block` con Kervyn OCR).
+#[tauri::command]
+async fn job_ocr(app: AppHandle, id: String, path: String, tuned: bool, mode: Option<String>, task: Option<String>) -> Res<Value> {
+    engine::ensure_current(&app).await?;
+    let meta = jobs::load_meta(&app, &id)?;
+    let dir = jobs::job_dir(&app, &id)?;
+    let output = dir.join("output");
+    let job = util::read_json(&dir.join("job.json")).unwrap_or(Value::Null);
+    let mut args: Vec<String> = vec!["ocr".into(), "--image".into(), path, "--mode".into(), mode.unwrap_or_else(|| "page".into())];
+    let (merged, model) = (output.join("merged"), output.join("model"));
+    if tuned && merged.is_dir() {
+        args.extend(["--model".into(), merged.to_string_lossy().to_string()]);
+    } else if tuned && model.is_dir() {
+        args.extend(["--model".into(), model.to_string_lossy().to_string()]);
+    } else {
+        args.extend(["--model".into(), meta.model.clone()]);
+        if tuned {
+            args.extend(["--adapter".into(), output.join("adapter").to_string_lossy().to_string()]);
+        }
+        if let Some(revision) = job["model"]["revision"].as_str().filter(|r| !r.is_empty()) {
+            args.extend(["--revision".into(), revision.to_string()]);
+        }
+    }
+    if job["model"]["trust_remote_code"].as_bool() == Some(true) {
+        args.push("--trust-remote-code".into());
+    }
+    if let Some(prompt) = job["train"]["ocr_prompt"].as_str().filter(|p| !p.trim().is_empty()) {
+        args.extend(["--prompt".into(), prompt.to_string()]);
+    }
+    if let Some(task) = task.filter(|t| !t.is_empty()) {
+        args.extend(["--task".into(), task]);
+    }
+    if let Some(side) = job["train"]["ocr_max_side"].as_u64().filter(|n| *n > 0) {
+        args.extend(["--max-side".into(), side.to_string()]);
     }
     let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     engine::engine_json(&app, &refs).await
@@ -254,8 +324,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             system_info, engine_status, engine_setup, secrets_status, secret_set, secret_delete, hf_kervyn, hf_search, hf_model,
             hf_dataset_preview, preview_file, engine_inspect, job_create, job_start, job_stop, job_list, job_get, job_delete,
-            job_reattach, job_generate, ssh_probe, runpod_gpus, runpod_balance, vast_offers, vast_balance, cloud_public_key,
-            cloud_live, cloud_delete, env_list, env_save, env_delete, env_check, data_stats
+            job_reattach, job_generate, job_ocr, ssh_probe, runpod_gpus, runpod_balance, vast_offers, vast_balance, cloud_public_key,
+            cloud_live, cloud_delete, env_list, env_save, env_delete, env_check, data_stats, git_repos, git_branches, git_fetch, git_whoami
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo arrancar Kervyn Easy Training");

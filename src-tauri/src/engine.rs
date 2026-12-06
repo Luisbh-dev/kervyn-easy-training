@@ -102,8 +102,52 @@ async fn install_uv(app: &AppHandle) -> Res<PathBuf> {
     uv(app)?.ok_or_else(|| "No se pudo instalar uv".to_string())
 }
 
+/// Marca de lo que el entorno tiene instalado: un hash de `requirements.txt` y de los paquetes del paso de PyTorch.
+/// Si cambian en una versión nueva de la aplicación, el entorno local se actualiza solo (como hace `bootstrap.sh`
+/// con el remoto).
+const TORCH_PACKAGES: [&str; 2] = ["torch", "torchvision"];
+
+fn requirements_key(app: &AppHandle) -> Res<String> {
+    let bytes = std::fs::read(engine_dir(app)?.join("requirements.txt")).map_err(err)?;
+    // FNV-1a de 64 bits: estable entre versiones (no depende del compilador) y de sobra para detectar un cambio
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes.iter().chain(TORCH_PACKAGES.join(" ").as_bytes()) {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    Ok(format!("{hash:016x}"))
+}
+
+fn marker_path(app: &AppHandle) -> Res<PathBuf> {
+    Ok(env_dir(app)?.join(".ket-reqs"))
+}
+
+/// ¿Tiene el entorno instalado un entorno anterior a los requisitos actuales (o ninguna marca)?
+pub fn outdated(app: &AppHandle) -> Res<bool> {
+    if !python(app)?.is_file() {
+        return Ok(false);
+    }
+    let stored = std::fs::read_to_string(marker_path(app)?).unwrap_or_default();
+    Ok(stored.trim() != requirements_key(app)?)
+}
+
+/// Instala PyTorch (con torchvision, de la misma compilación) y las bibliotecas del motor, y apunta la marca.
+async fn install_libs(app: &AppHandle, uv_path: &std::path::Path, py_s: &str) -> Res<()> {
+    let mut torch_args = vec!["pip", "install", "--python", py_s];
+    torch_args.extend(TORCH_PACKAGES);
+    torch_args.push("--torch-backend=auto");
+    step(app, "torch", uv_path, &torch_args, &[]).await?;
+    let requirements = engine_dir(app)?.join("requirements.txt");
+    step(app, "libs", uv_path, &["pip", "install", "--python", py_s, "-r", &requirements.to_string_lossy()], &[]).await?;
+    std::fs::write(marker_path(app)?, requirements_key(app)?).map_err(err)
+}
+
+/// Un solo instalador a la vez (preparar desde Inicio y lanzar un trabajo a la vez).
+static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Prepara (o repara) el entorno: uv, Python 3.12, PyTorch para esta máquina y las bibliotecas del motor.
 pub async fn setup(app: &AppHandle) -> Res<EngineStatus> {
+    let _guard = INSTALL.lock().await;
     let uv_path = match uv(app)? {
         Some(path) => path,
         None => install_uv(app).await?,
@@ -115,11 +159,30 @@ pub async fn setup(app: &AppHandle) -> Res<EngineStatus> {
     if !py.is_file() {
         step(app, "python", &uv_path, &["venv", "--python", "3.12", &env_s], &[]).await?;
     }
-    step(app, "torch", &uv_path, &["pip", "install", "--python", &py_s, "torch", "--torch-backend=auto"], &[]).await?;
-    let requirements = engine_dir(app)?.join("requirements.txt");
-    step(app, "libs", &uv_path, &["pip", "install", "--python", &py_s, "-r", &requirements.to_string_lossy()], &[]).await?;
+    install_libs(app, &uv_path, &py_s).await?;
     emit(app, "done", "Entorno listo");
+    drop(_guard);
     status(app).await
+}
+
+/// Pone al día un entorno ya instalado si es de una versión anterior (marca ausente o distinta): las mismas
+/// instalaciones que `setup`. Sin entorno no hace nada (quien lo necesita ya avisa de que hay que prepararlo).
+pub async fn ensure_current(app: &AppHandle) -> Res<()> {
+    if !outdated(app)? {
+        return Ok(());
+    }
+    let _guard = INSTALL.lock().await;
+    if !outdated(app)? {
+        return Ok(()); // otro lo actualizó mientras esperábamos
+    }
+    let uv_path = match uv(app)? {
+        Some(path) => path,
+        None => install_uv(app).await?,
+    };
+    let py_s = python(app)?.to_string_lossy().to_string();
+    install_libs(app, &uv_path, &py_s).await.map_err(|e| format!("No se pudo actualizar el entorno de entrenamiento: {e}"))?;
+    emit(app, "done", "Entorno actualizado");
+    Ok(())
 }
 
 pub async fn status(app: &AppHandle) -> Res<EngineStatus> {
@@ -136,6 +199,10 @@ pub async fn status(app: &AppHandle) -> Res<EngineStatus> {
         Ok(value) => {
             result.ready = true;
             result.detect = Some(value);
+            if outdated(app).unwrap_or(false) {
+                result.ready = false;
+                result.message = Some("El motor necesita actualizar sus bibliotecas: pulsa «Preparar esta máquina».".into());
+            }
         }
         Err(e) => result.message = Some(e),
     }

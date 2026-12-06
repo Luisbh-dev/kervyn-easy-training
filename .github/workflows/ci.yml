@@ -15,7 +15,7 @@ jobs:
       - name: Entorno
         run: |
           uv venv --python 3.12 .venv
-          uv pip install --python .venv torch --torch-backend=cpu
+          uv pip install --python .venv torch torchvision --torch-backend=cpu
           uv pip install --python .venv -r engine/requirements.txt pytest
       - name: Pruebas (modelos diminutos)
         working-directory: engine

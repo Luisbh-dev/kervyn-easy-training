@@ -29,6 +29,9 @@
   --hero-data: #8da9ff;
   --hero-embed: #c4a2ff;
   --hero-rule: rgba(232, 238, 234, 0.14);
+  --heart: #e5484d; /* el corazón de «Desde Logroño con ❤», como en el pie de kervyn.ai */
+  --coffee: #ffdd00; /* el botón de Buy me a coffee, con los colores de su marca (como en kervyn.ai) */
+  --coffee-ink: #0d0c22;
   /* gráficas: verde y azul de la marca, validados (CVD y contraste) sobre el fondo */
   --chart-1: #0a7a55;
   --chart-2: #2c50c0;

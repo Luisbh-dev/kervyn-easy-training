@@ -5,6 +5,8 @@
 - ``train --job job.json [--events f] [--out dir]``: entrena; emite eventos línea a línea.
 - ``merge --base id --adapter dir --out dir``: une un adaptador LoRA con su modelo base.
 - ``generate --model id [--adapter dir] --prompt texto``: una respuesta, para comparar antes y después.
+- ``ocr --model id [--adapter dir] --image fichero [--mode page|block]``: lo que lee un modelo de OCR en una imagen o
+  un PDF, para comparar antes y después.
 """
 
 from __future__ import annotations
@@ -72,6 +74,10 @@ def cmd_train(args) -> int:
             from .causal import train
 
             summary = train(job, train_ds, eval_ds, out, events)
+        elif job["task"] == "ocr":
+            from .ocr import train as train_ocr
+
+            summary = train_ocr(job, train_ds, eval_ds, out, events)
         elif job["task"] == "embeddings":
             from .encoders import train_embeddings
 
@@ -84,7 +90,10 @@ def cmd_train(args) -> int:
         folder = Path(summary["path"])
         kind = summary["kind"]
         if kind == "adapter" and output.get("merge"):
-            from .causal import merge
+            if job["task"] == "ocr":
+                from .ocr import merge
+            else:
+                from .causal import merge
 
             import gc
 
@@ -127,6 +136,19 @@ def cmd_generate(args) -> None:
     print(json.dumps({"text": text}, ensure_ascii=False))
 
 
+def cmd_ocr(args) -> None:
+    from .ocr import read_file
+
+    _quiet()
+    real_stdout, sys.stdout = sys.stdout, sys.stderr  # el código de los modelos puede imprimir: aquí solo sale el JSON
+    try:
+        text = read_file(args.model, args.image, args.adapter, {"revision": args.revision, "trust_remote_code": args.trust_remote_code},
+                         args.mode, args.prompt, args.task, args.max_side)
+    finally:
+        sys.stdout = real_stdout
+    print(json.dumps({"text": text}, ensure_ascii=False))
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="ket", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", action="version", version=__version__)
@@ -150,6 +172,16 @@ def main(argv: list[str] | None = None) -> None:
     gen.add_argument("--prompt", required=True)
     gen.add_argument("--max-new-tokens", type=int, default=256)
     gen.add_argument("--temperature", type=float, default=0.7)
+    ocr_cmd = sub.add_parser("ocr")
+    ocr_cmd.add_argument("--model", required=True)
+    ocr_cmd.add_argument("--adapter", default=None)
+    ocr_cmd.add_argument("--image", required=True)
+    ocr_cmd.add_argument("--mode", choices=("page", "block"), default="page")
+    ocr_cmd.add_argument("--prompt", default=None)
+    ocr_cmd.add_argument("--task", choices=("text", "table", "formula"), default="text")
+    ocr_cmd.add_argument("--max-side", type=int, default=None)
+    ocr_cmd.add_argument("--revision", default=None)
+    ocr_cmd.add_argument("--trust-remote-code", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "detect":
         cmd_detect(args)
@@ -161,6 +193,8 @@ def main(argv: list[str] | None = None) -> None:
         cmd_merge(args)
     elif args.command == "generate":
         cmd_generate(args)
+    elif args.command == "ocr":
+        cmd_ocr(args)
 
 
 if __name__ == "__main__":

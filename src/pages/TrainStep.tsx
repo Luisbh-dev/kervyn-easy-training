@@ -3,7 +3,7 @@ import { SlidersHorizontal } from "lucide-react";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import {
-  advancedChanges, applyPreset, CAUSAL, EMBED_LOSSES, estimateVram, fit, methodsFor, OPTIMIZERS, recommendMethod, resetAdvanced, SCHEDULERS, type Preset,
+  advancedChanges, applyPreset, CAUSAL, defaultTrain, EMBED_LOSSES, estimateVram, fit, methodsFor, ocrFamily, OPTIMIZERS, recommendMethod, resetAdvanced, SCHEDULERS, usesAdapters, type Preset,
 } from "../lib/presets";
 import * as f from "../lib/format";
 import type { LoraConfig, Method, TrainConfig } from "../lib/types";
@@ -26,7 +26,7 @@ export function TrainStep() {
   const memory = targetMemory();
   const estimate = estimateVram(model?.params ?? null, draft.task, draft.method, train, draft.lora.r);
   const status = fit(estimate?.total ?? null, memory);
-  const recommended = recommendMethod(model?.params ?? null, draft.task, train, memory);
+  const recommended = recommendMethod(model?.params ?? null, draft.task, train, memory, model);
   const advanced = mode === "advanced";
   const choosePreset = (p: Preset) => { setPreset(p); edit((d) => ({ ...d, train: applyPreset(d.train, d.task, p) })); };
 
@@ -34,14 +34,19 @@ export function TrainStep() {
     <div className="stack loose">
       <Panel title={t("train.method")}>
         <div className="choices">
-          {methodsFor(draft.task).map((method: Method) => {
+          {methodsFor(draft.task, model).map((method: Method) => {
             const e = estimateVram(model?.params ?? null, draft.task, method, train, draft.lora.r);
             const s = fit(e?.total ?? null, memory);
-            const causal = CAUSAL.includes(draft.task);
+            const adapters = usesAdapters(draft.task, model);
             return (
               <button key={method} className={`choice ${draft.method === method ? "on" : ""}`} aria-pressed={draft.method === method}
-                onClick={() => edit((d) => ({ ...d, method, train: { ...d.train, lr: method === "full" ? (causal ? 1e-5 : d.train.lr) : causal ? 2e-4 : d.train.lr } }))}>
-                <span className="title">{t(`method.${method}` as const)}{methodsFor(draft.task).length > 1 && method === recommended && <Badge tone="blue">{t("train.recommended")}</Badge>}</span>
+                onClick={() => edit((d) => {
+                  if (d.task !== "ocr") return { ...d, method, train: { ...d.train, lr: method === "full" ? (adapters ? 1e-5 : d.train.lr) : adapters ? 2e-4 : d.train.lr } };
+                  // OCR: lo que depende del método (tasa, lote, acumulación, checkpointing) sale de sus valores de partida; lo demás se conserva
+                  const base = defaultTrain(d.task, method, model?.params ?? null);
+                  return { ...d, method, train: { ...d.train, lr: base.lr, batch_size: base.batch_size, grad_accum: base.grad_accum, gradient_checkpointing: base.gradient_checkpointing } };
+                })}>
+                <span className="title">{t(`method.${method}` as const)}{methodsFor(draft.task, model).length > 1 && method === recommended && <Badge tone="blue">{t("train.recommended")}</Badge>}</span>
                 <span className="desc">{t(`method.${method}.d` as const)}</span>
                 {e && (
                   <span className="row">
@@ -55,6 +60,8 @@ export function TrainStep() {
             );
           })}
         </div>
+        {draft.task === "ocr" && ocrFamily(model) === "kervyn" && <Notice tone="info">{t("train.ocrKervyn")}</Notice>}
+        {draft.task === "ocr" && ocrFamily(model) === "seq2seq" && <Notice tone="info">{t("train.ocrSeq2seq")}</Notice>}
       </Panel>
 
       <div className="grid" style={{ gridTemplateColumns: "minmax(0, 1.5fr) minmax(0, 1fr)", alignItems: "start" }}>
@@ -96,7 +103,7 @@ function SimpleSettings({ preset, onPreset }: { preset: Preset; onPreset: (p: Pr
   const t = useT();
   const { draft, edit, model, setMode } = useStore();
   const train = draft.train;
-  const changed = advancedChanges(draft, model?.params ?? null);
+  const changed = advancedChanges(draft, model?.params ?? null, model);
   return (
     <>
       <Panel title={t("train.goal")}>
@@ -116,7 +123,7 @@ function SimpleSettings({ preset, onPreset }: { preset: Preset; onPreset: (p: Pr
             <Leader k={t("train.lr")} v={f.sci(train.lr)} />
             <Leader k={t("train.batch")} v={`${train.batch_size} × ${train.grad_accum} = ${train.batch_size * train.grad_accum}`} />
             <Leader k={t("train.maxLength")} v={train.max_length.toLocaleString()} />
-            {draft.method !== "full" && <Leader k={t("train.loraR")} v={draft.lora.r} />}
+            {usesAdapters(draft.task, model) && draft.method !== "full" && <Leader k={t("train.loraR")} v={draft.lora.r} />}
           </div>
           {draft.task === "sft" && (
             <Toggle checked={train.assistant_only_loss} onChange={(v) => edit((d) => ({ ...d, train: { ...d.train, assistant_only_loss: v } }))}>{t("train.assistantOnly")}</Toggle>
@@ -153,10 +160,13 @@ function Select({ value, options, onChange, labels }: { value: string; options: 
 /** Modo avanzado: todos los ajustes, en grupos. */
 function AdvancedSettings({ preset, onPreset }: { preset: Preset; onPreset: (p: Preset) => void }) {
   const t = useT();
-  const { draft, edit, rows } = useStore();
+  const { draft, edit, rows, model } = useStore();
   const train = draft.train;
   const lora = draft.lora;
-  const causal = CAUSAL.includes(draft.task);
+  const family = draft.task === "ocr" ? ocrFamily(model) : null;
+  const adapters = usesAdapters(draft.task, model);
+  const vlmLike = draft.task === "ocr" && (family === "vlm" || family === null);
+  const attn = CAUSAL.includes(draft.task) || vlmLike;
   const setTrain = (change: Partial<TrainConfig>) => edit((d) => ({ ...d, train: { ...d.train, ...change } }));
   const setLora = (change: Partial<LoraConfig>) => edit((d) => ({ ...d, lora: { ...d.lora, ...change } }));
   const hasEval = !!draft.data.eval || (draft.data.eval_fraction > 0 && (rows == null || rows >= 20));
@@ -229,7 +239,7 @@ function AdvancedSettings({ preset, onPreset }: { preset: Preset; onPreset: (p: 
         </div>
       </Group>
 
-      {draft.method !== "full" && causal && (
+      {draft.method !== "full" && adapters && (
         <Group title={t("train.loraPanel")} tag={draft.method === "qlora" ? "QLoRA" : "LoRA"}>
           <div className="stack">
             <div className="grid three">
@@ -294,7 +304,7 @@ function AdvancedSettings({ preset, onPreset }: { preset: Preset; onPreset: (p: 
             <Field label={t("train.precision")}>
               <Select value={train.precision} options={["auto", "bf16", "fp16", "fp32"]} onChange={(v) => setTrain({ precision: v as TrainConfig["precision"] })} />
             </Field>
-            {causal && (
+            {attn && (
               <Field label={t("train.attention")} help={t("train.attentionHelp")}>
                 <Select value={train.attention} options={["auto", "sdpa", "eager", "flash_attention_2"]} onChange={(v) => setTrain({ attention: v as TrainConfig["attention"] })} />
               </Field>
@@ -305,11 +315,38 @@ function AdvancedSettings({ preset, onPreset }: { preset: Preset; onPreset: (p: 
             <Field label={t("train.seed")}><NumberInput value={train.seed} onChange={(v) => setTrain({ seed: Math.round(positive(v, 42)) })} /></Field>
           </div>
           <div className="row wrap" style={{ gap: "10px 24px" }}>
-            <Toggle checked={train.gradient_checkpointing} onChange={(v) => setTrain({ gradient_checkpointing: v })}>{t("train.gc")}</Toggle>
-            {draft.task !== "embeddings" && <Toggle checked={train.group_by_length} onChange={(v) => setTrain({ group_by_length: v })}>{t("train.group")}</Toggle>}
+            {family !== "kervyn" && (
+              <Toggle checked={train.gradient_checkpointing} onChange={(v) => setTrain({ gradient_checkpointing: v })}>{t("train.gc")}</Toggle>
+            )}
+            {draft.task !== "embeddings" && draft.task !== "ocr" && <Toggle checked={train.group_by_length} onChange={(v) => setTrain({ group_by_length: v })}>{t("train.group")}</Toggle>}
           </div>
         </div>
       </Group>
+
+      {draft.task === "ocr" && (
+        <Group title={t("train.taskPanel")} tag={t("task.ocr")}>
+          <div className="stack">
+            <div className="grid three">
+              <Field label={t("train.ocrSamples")} help={t("train.ocrSamplesHelp")}>
+                <NumberInput value={train.ocr_eval_samples} min={0} onChange={(v) => setTrain({ ocr_eval_samples: Math.max(0, Math.round(positive(v, 0))) })} />
+              </Field>
+              {vlmLike && (
+                <Field label={t("train.ocrMaxSide")} help={t("train.ocrMaxSideHelp")}>
+                  <NumberInput value={train.ocr_max_side} min={256} step={64} onChange={(v) => setTrain({ ocr_max_side: Math.max(256, Math.round(positive(v, 1024))) })} />
+                </Field>
+              )}
+            </div>
+            {vlmLike && (
+              <Field label={t("train.ocrPrompt")} help={t("train.ocrPromptHelp")}>
+                <input className="input" value={train.ocr_prompt} placeholder="Transcribe el texto de la imagen." onChange={(e) => setTrain({ ocr_prompt: e.target.value })} />
+              </Field>
+            )}
+            {family === "kervyn" && (
+              <Toggle checked={train.ocr_augment} onChange={(v) => setTrain({ ocr_augment: v })}>{t("train.ocrAugment")}</Toggle>
+            )}
+          </div>
+        </Group>
+      )}
 
       {(draft.task === "sft" || draft.task === "embeddings" || draft.task === "classification") && (
         <Group title={t("train.taskPanel")} tag={t(`task.${draft.task}` as const)}>
@@ -357,7 +394,7 @@ function OutputPanel() {
           <input className="input" value={draft.name} onChange={(e) => edit((d) => ({ ...d, name: e.target.value }))} placeholder="mi-ajuste" />
         </Field>
         {draft.method !== "full" && (
-          <Toggle checked={draft.output.merge} onChange={(v) => edit((d) => ({ ...d, output: { ...d.output, merge: v } }))}>{t("train.merge")}</Toggle>
+          <Toggle checked={draft.output.merge} onChange={(v) => edit((d) => ({ ...d, output: { ...d.output, merge: v } }))}>{draft.task === "ocr" ? t("train.ocrMerge") : t("train.merge")}</Toggle>
         )}
         <Toggle checked={!!draft.output.push_to_hub} onChange={(v) => edit((d) => ({ ...d, output: { ...d.output,
           push_to_hub: v ? { repo: d.output.push_to_hub?.repo ?? "", private: true } : null } }))}>{t("train.push")}</Toggle>

@@ -5,9 +5,10 @@ import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import { detect, EXAMPLE, FORMAT_FIELDS, FORMATS_FOR } from "../lib/datafmt";
 import { EXAMPLES, type ExampleDataset } from "../lib/examples";
-import { overShare, suggestLength } from "../lib/presets";
+import { ocrFamily, overShare, suggestLength } from "../lib/presets";
 import * as f from "../lib/format";
-import type { DataSpec } from "../lib/types";
+import type { DataSpec, FilePreview } from "../lib/types";
+import { GitSource, type GitChoice } from "../components/GitSource";
 import { Badge, DataTable, Field, Notice, NumberInput, Panel, Segmented, Spinner, Stat } from "../components/ui";
 
 interface Preview {
@@ -16,11 +17,13 @@ interface Preview {
   total: number | null;
   note?: string | null;
   size_mb?: number;
+  kind?: string;
+  images?: FilePreview["images"];
 }
 
 export function DataStep() {
   const t = useT();
-  const { draft, edit, setRows, mode, stats, setStats, lang } = useStore();
+  const { draft, edit, setRows, mode, stats, setStats, lang, model } = useStore();
   const advanced = mode === "advanced";
   const data = draft.data;
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -36,15 +39,17 @@ export function DataStep() {
   const check = (path: string) => {
     setStats(null);
     setChecking(true);
-    api.dataStats(path, useStore.getState().draft.task).then(setStats).catch(() => setStats(null)).finally(() => setChecking(false));
+    const { task, data: spec } = useStore.getState().draft;
+    api.dataStats(path, task, spec.extensions ?? [], spec.columns).then(setStats).catch(() => setStats(null)).finally(() => setChecking(false));
   };
 
   const load = async (path: string, recheck = true) => {
     setLoading(true);
     setError(null);
     try {
-      const p = await api.previewFile(path);
-      setPreview({ columns: p.columns, rows: p.rows, total: p.total_rows, note: p.note, size_mb: p.size_mb });
+      const { task, data: spec } = useStore.getState().draft;
+      const p = await api.previewFile(path, 8, task, spec.extensions ?? []);
+      setPreview({ columns: p.columns, rows: p.rows, total: p.total_rows, note: p.note, size_mb: p.size_mb, kind: p.kind, images: p.images });
       setRows(p.total_rows);
       autoMap(p.columns, p.rows[0]);
       if (recheck) check(path);
@@ -83,19 +88,36 @@ export function DataStep() {
   };
 
   const pickLocal = (path: string) => {
-    setData({ source: "local", train: path, eval: "", max_rows: null });
+    // al cambiar de origen (p. ej., soltar una carpeta tras un ejemplo de fórmulas), lo que hay en las imágenes vuelve a deducirse
+    const changed = useStore.getState().draft.data.source !== "local";
+    edit((d) => ({ ...d, data: { ...d.data, source: "local", train: path, eval: "", max_rows: null, extensions: [], repo: null },
+      train: changed ? { ...d.train, ocr_task: "auto" } : d.train }));
     setPreview(null);
     load(path);
   };
 
+  /** Lo que eligió el selector de repositorios: una carpeta o un fichero ya descargado, que desde aquí es como uno local. */
+  const pickGit = (choice: GitChoice) => {
+    setData({ source: "git", train: choice.path, eval: "", extensions: choice.kind === "repo" ? choice.extensions : [], repo: choice.origin, max_rows: null });
+    setPreview(null);
+    load(choice.path);
+  };
+
+  /** OCR con un fichero propio: la revisión depende de qué columna es la imagen y cuál el texto; si se cambian a mano, se repite. */
+  const recheckMapping = () => {
+    const current = useStore.getState().draft;
+    if (current.task === "ocr" && current.data.source !== "hub" && current.data.train) check(current.data.train);
+  };
+
   const pickExample = (example: ExampleDataset) => {
     setHubId(example.id);
+    edit((d) => ({ ...d, train: { ...d.train, ocr_task: example.ocrTask ?? "auto" } }));
     setData({ source: "hub", eval: "", max_rows: example.maxRows });
     loadHub(example.id, example.config, example.split, example.rows);
   };
 
   useEffect(() => {
-    if (data.source === "local" && data.train && !preview) load(data.train, !useStore.getState().stats);
+    if ((data.source === "local" || data.source === "git") && data.train && !preview) load(data.train, !useStore.getState().stats);
     if (data.source === "hub" && data.train && !preview) loadHub(data.train, data.config, data.split, useStore.getState().rows);
     // arrastrar y soltar un fichero sobre la ventana
     const stop = onFileDrop((paths) => { if (paths[0]) pickLocal(paths[0]); }, setDropping);
@@ -103,6 +125,7 @@ export function DataStep() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // al cambiar de tarea se vuelven a mapear las columnas (la revisión de los datos la limpia ModelStep y se rehace al montar)
   useEffect(() => {
     if (preview) autoMap(preview.columns, preview.rows[0]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -118,9 +141,22 @@ export function DataStep() {
   }, [suggestion, mode]);
 
   const choose = async (directory: boolean) => {
-    const path = await pickFile(directory);
+    const path = await pickFile(directory, ocr);
     if (path) pickLocal(path);
   };
+
+  const ocr = draft.task === "ocr";
+  const isFile = preview?.kind !== "images" && data.source !== "hub";
+  // en una tabla de Hugging Face la imagen llega como objeto con una URL (`src`)
+  const imageColumn = data.columns.image || (preview?.columns.includes("image") ? "image" : "");
+  const hubImages = ocr && data.source === "hub" && imageColumn && preview
+    ? preview.rows.slice(0, 6).map((row, i) => {
+        const cell = row[imageColumn] as { src?: string } | string | null | undefined;
+        const textColumn = data.columns.text || "text";
+        return { name: `#${i + 1}`, text: String(row[textColumn] ?? ""), src: cell && typeof cell === "object" && cell.src ? cell.src : null };
+      })
+    : [];
+  const gallery = ocr ? (data.source === "hub" ? hubImages : preview?.images ?? []) : [];
 
   const formats = FORMATS_FOR[draft.task];
   const fields = FORMAT_FIELDS[data.format] ?? [];
@@ -130,16 +166,30 @@ export function DataStep() {
     <div className="stack loose">
       <Panel title={t("data.source")}>
         <div className="stack">
-          <Segmented value={data.source} onChange={(source) => { setData({ source, train: "", eval: "" }); setPreview(null); }}
-            options={[{ value: "local", label: t("data.local") }, { value: "hub", label: t("data.hub") }]} />
+          <Segmented value={data.source} onChange={(source) => { edit((d) => ({ ...d, data: { ...d.data, source, train: "", eval: "", extensions: [], repo: null }, train: { ...d.train, ocr_task: "auto" } })); setPreview(null); }}
+            options={[{ value: "local", label: t("data.local") }, { value: "hub", label: t("data.hub") }, { value: "git", label: t("data.git") }]} />
           {data.source === "local" ? (
             <div className="row wrap">
-              <button className="btn primary" onClick={() => choose(false)}><FileUp size={15} />{t("data.file")}</button>
-              {(draft.task === "cpt" || draft.task === "sft") && (
-                <button className="btn" onClick={() => choose(true)}><FolderOpen size={15} />{t("data.folder")}</button>
+              {ocr ? (
+                <>
+                  <button className="btn primary" onClick={() => choose(true)}><FolderOpen size={15} />{t("data.images")}</button>
+                  <button className="btn" onClick={() => choose(false)}><FileUp size={15} />{t("data.imagesFile")}</button>
+                </>
+              ) : (
+                <>
+                  <button className="btn primary" onClick={() => choose(false)}><FileUp size={15} />{t("data.file")}</button>
+                  {(draft.task === "cpt" || draft.task === "sft") && (
+                    <button className="btn" onClick={() => choose(true)}><FolderOpen size={15} />{t("data.folder")}</button>
+                  )}
+                </>
               )}
               {data.train && <span className="mono small grow" title={data.train}>{data.train}</span>}
-              {!data.train && <span className="small muted">{t("data.formats")} {t("data.dropHint")}</span>}
+              {!data.train && <span className="small muted">{ocr ? `${t("data.imagesHelp")} ${t("data.dropHint")}` : `${t("data.formats")} ${t("data.dropHint")}`}</span>}
+            </div>
+          ) : data.source === "git" ? (
+            <div className="stack">
+              <GitSource task={draft.task} value={data.repo} onPick={pickGit} />
+              {data.train && <span className="mono small" title={data.train}>{data.train}</span>}
             </div>
           ) : (
             <div className="grid" style={{ gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto", alignItems: "end" }}>
@@ -164,6 +214,20 @@ export function DataStep() {
         </div>
       </Panel>
 
+      {ocr && (
+        <Panel title={t("data.ocrWhat")}>
+          <div className="stack">
+            <Field label={t("data.ocrWhat")} help={t("data.ocrWhatHelp")}>
+              <Segmented value={draft.train.ocr_task} onChange={(ocr_task) => edit((d) => ({ ...d, train: { ...d.train, ocr_task } }))}
+                options={[{ value: "auto", label: t("data.ocrAuto") }, { value: "text", label: t("data.ocrText") },
+                  { value: "table", label: t("data.ocrTable") }, { value: "formula", label: t("data.ocrFormula") }]} />
+            </Field>
+            {ocrFamily(model) === "kervyn" && <Notice><span className="small">{t("data.ocrCrops")}</span></Notice>}
+            {data.train && preview && isFile && draft.target.kind !== "local" && <Notice><span className="small">{t("data.ocrUpload")}</span></Notice>}
+          </div>
+        </Panel>
+      )}
+
       {dropping && <div className="drop-zone" aria-live="polite"><Upload size={28} />{t("data.drop")}</div>}
 
       {!data.train && !loading && EXAMPLES[draft.task] && (
@@ -177,6 +241,7 @@ export function DataStep() {
                   <Badge tone="ink">{example.lang.toUpperCase()}</Badge>
                   <Badge>{t("data.rows", { n: f.compact(example.rows) })}</Badge>
                 </span>
+                {example.ocrTask && <span className="small muted">{t("examples.ocrTask")}</span>}
                 <span className="row">
                   <button className="btn small primary" onClick={() => pickExample(example)}><Database size={14} />{t("examples.use")}</button>
                   <button className="btn small ghost" onClick={() => openExternal(`https://huggingface.co/datasets/${example.id}`)} aria-label="Hugging Face">
@@ -205,7 +270,7 @@ export function DataStep() {
               {detected ? <Badge tone="ok">{data.format}</Badge> : <Badge tone="warn">{t("data.unknown")}</Badge>}
               {(advanced || !detected) && (
                 <select className="select" style={{ width: 220 }} value={formats.includes(data.format) ? data.format : ""}
-                  onChange={(e) => setData({ format: e.target.value, columns: {} })} aria-label={t("data.format")}>
+                  onChange={(e) => { setData({ format: e.target.value, columns: {} }); recheckMapping(); }} aria-label={t("data.format")}>
                   <option value="" disabled>—</option>
                   {formats.map((format) => <option key={format} value={format}>{format}</option>)}
                 </select>
@@ -223,6 +288,7 @@ export function DataStep() {
                           const columns = { ...data.columns };
                           if (e.target.value) columns[name] = e.target.value; else delete columns[name];
                           setData({ columns });
+                          recheckMapping();
                         }}>
                           <option value="">—</option>
                           {preview.columns.map((c) => <option key={c} value={c}>{c}</option>)}
@@ -233,12 +299,28 @@ export function DataStep() {
                 </div>
               </div>
             )}
+            {gallery.length > 0 && (
+              <div className="stack tight">
+                <span className="label">{t("data.gallery")}</span>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 10 }}>
+                  {gallery.map((img, i) => (
+                    <div key={`${img.name}-${i}`} className="stack tight" style={{ minWidth: 0 }}>
+                      {img.src
+                        ? <img src={img.src} alt={img.name} style={{ maxHeight: 120, maxWidth: "100%", objectFit: "contain", alignSelf: "flex-start" }} />
+                        : <span className="small muted">{t("data.noThumb")}</span>}
+                      <span className="mono small" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={img.name}>{img.name}</span>
+                      <div className="small" style={{ whiteSpace: "pre-wrap", maxHeight: 54, overflow: "hidden", overflowWrap: "anywhere" }}>{img.text}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <DataTable rows={preview.rows} columns={preview.columns} />
           </div>
         </Panel>
       )}
 
-      {data.source === "local" && data.train && (checking || stats) && <DataCheck checking={checking} />}
+      {(data.source === "local" || data.source === "git") && data.train && (checking || stats) && <DataCheck checking={checking} />}
 
       <div className="grid two">
         {advanced ? <EvalPanel /> : (
@@ -261,16 +343,19 @@ function EvalPanel() {
   const data = draft.data;
   const setData = (change: Partial<typeof data>) => edit((d) => ({ ...d, data: { ...d.data, ...change } }));
   const hub = data.source === "hub";
-  const how = data.eval ? "separate" : "holdout";
-  const pickEval = async () => {
-    const path = await pickFile(false);
+  // con un fichero o carpeta propios, «aparte» se queda elegido aunque todavía no se haya escogido nada
+  const [separate, setSeparate] = useState(!!data.eval);
+  const how = hub ? (data.eval ? "separate" : "holdout") : (separate || data.eval ? "separate" : "holdout");
+  const ocr = draft.task === "ocr";
+  const pickEval = async (directory: boolean) => {
+    const path = await pickFile(directory, ocr);
     if (path) setData({ eval: path });
   };
   return (
     <Panel title={t("data.eval")} hint={t("data.evalHelp")}>
       <div className="stack">
         <Field label={t("data.evalMode")}>
-          <Segmented value={how} onChange={(v) => setData(v === "holdout" ? { eval: "" } : { eval: hub ? data.train : "", eval_split: data.eval_split || "validation" })}
+          <Segmented value={how} onChange={(v) => { if (!hub) setSeparate(v === "separate"); setData(v === "holdout" ? { eval: "" } : { eval: hub ? data.train : "", eval_split: data.eval_split || "validation" }); }}
             options={[{ value: "holdout", label: t("data.evalHoldout") }, { value: "separate", label: hub ? t("data.evalSplit") : t("data.evalFile") }]} />
         </Field>
         {how === "holdout" && (
@@ -283,7 +368,8 @@ function EvalPanel() {
         )}
         {how === "separate" && !hub && (
           <div className="row">
-            <button className="btn" onClick={pickEval}><FileUp size={15} />{t("data.evalPick")}</button>
+            <button className="btn" onClick={() => pickEval(false)}><FileUp size={15} />{t("data.evalPick")}</button>
+            {ocr && <button className="btn" onClick={() => pickEval(true)}><FolderOpen size={15} />{t("data.images")}</button>}
             <span className="mono small grow" title={data.eval}>{data.eval ? f.basename(data.eval) : "—"}</span>
           </div>
         )}
@@ -318,9 +404,10 @@ function DataCheck({ checking }: { checking: boolean }) {
   const pct = (n: number) => f.num((n / Math.max(1, stats.rows)) * 100, n / Math.max(1, stats.rows) < 0.1 ? 1 : 0);
   const warnings: { tone: "warn" | "danger"; text: string; action?: ReactNode }[] = [];
   if (stats.invalid) warnings.push({ tone: "danger", text: t("check.invalid", { n: stats.invalid.toLocaleString() }) });
-  if (task !== "cpt" && stats.rows < 50) warnings.push({ tone: "warn", text: t("check.few", { n: stats.rows }) });
+  if (task === "ocr" && stats.missing_images) warnings.push({ tone: "danger", text: t("check.missingImages", { n: stats.missing_images.toLocaleString() }) });
+  if (task !== "cpt" && stats.rows < 50) warnings.push({ tone: "warn", text: t(task === "ocr" ? "check.fewImages" : "check.few", { n: stats.rows }) });
   if (stats.duplicates > Math.max(1, stats.rows * 0.01)) warnings.push({ tone: "warn", text: t("check.duplicates", { n: stats.duplicates.toLocaleString(), p: pct(stats.duplicates) }) });
-  if (stats.empty) warnings.push({ tone: "warn", text: t("check.empty", { n: stats.empty.toLocaleString() }) });
+  if (stats.empty) warnings.push({ tone: "warn", text: t(task === "ocr" ? "check.noText" : "check.empty", { n: stats.empty.toLocaleString() }) });
   if (task === "sft" && stats.no_reply) warnings.push({ tone: "warn", text: t("check.noReply", { n: stats.no_reply.toLocaleString() }) });
   if (cut != null && cut > 0.02) {
     warnings.push({ tone: "warn", text: t("check.truncated", { p: f.num(cut * 100, cut < 0.1 ? 1 : 0), len: length.toLocaleString() }),
@@ -337,8 +424,8 @@ function DataCheck({ checking }: { checking: boolean }) {
     <Panel title={<span className="row">{t("check.title")}{!stats.complete && <Badge tone="warn">{t("check.sample")}</Badge>}</span>} hint={t("check.approx")}>
       <div className="stack">
         <div className="figs">
-          <Stat label={t("check.rows")} value={stats.rows.toLocaleString()} detail={task === "sft" && stats.conversations ? `${f.num(stats.turns_mean, 1)} turnos de media` : undefined} />
-          <Stat label={t("check.tokens")} value={`≈ ${Math.round(stats.tokens_mean).toLocaleString()}`}
+          <Stat label={t(task === "ocr" ? "check.images" : "check.rows")} value={(task === "ocr" ? stats.images ?? stats.rows : stats.rows).toLocaleString()} detail={task === "sft" && stats.conversations ? `${f.num(stats.turns_mean, 1)} turnos de media` : undefined} />
+          <Stat label={t(task === "ocr" ? "check.textTokens" : "check.tokens")} value={`≈ ${Math.round(stats.tokens_mean).toLocaleString()}`}
             detail={t("check.tokensDetail", { p50: stats.tokens_p50.toLocaleString(), p95: stats.tokens_p95.toLocaleString(), max: stats.tokens_max.toLocaleString() })} />
           <Stat label={t("check.repeated")} value={stats.duplicates.toLocaleString()} detail={stats.duplicates ? `${pct(stats.duplicates)} %` : undefined} />
           <Stat label={t("check.broken")} value={(stats.empty + stats.invalid).toLocaleString()} />

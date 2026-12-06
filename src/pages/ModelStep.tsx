@@ -1,21 +1,21 @@
 import { useEffect, useState } from "react";
-import { BookOpen, Code2, ExternalLink, Layers, ListChecks, MessagesSquare, Search, ShieldAlert } from "lucide-react";
+import { BookOpen, Code2, ExternalLink, Layers, ListChecks, MessagesSquare, ScanText, Search, ShieldAlert } from "lucide-react";
 import { api, openExternal } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
-import { CAUSAL, defaultTrain, estimateVram, fit, methodsFor, recommendMethod, TASKS } from "../lib/presets";
+import { defaultTrain, estimateVram, fit, methodsFor, ocrFamily, recommendMethod, TASKS, usesAdapters } from "../lib/presets";
 import { targetMemory } from "./TrainStep";
 import * as f from "../lib/format";
 import type { ModelSummary, Task } from "../lib/types";
 import { Badge, Field, Leader, Notice, Panel, Spinner, Toggle } from "../components/ui";
 
-const TASK_ICON = { sft: MessagesSquare, cpt: BookOpen, embeddings: Search, reranker: ListChecks, classification: Layers };
+const TASK_ICON = { sft: MessagesSquare, cpt: BookOpen, embeddings: Search, reranker: ListChecks, classification: Layers, ocr: ScanText };
 // el color de familia de kervyn.ai: verde = generar texto (dev), morado = búsqueda (embed), azul = datos
-const FAMILY = { sft: "dev", cpt: "dev", embeddings: "embed", reranker: "embed", classification: "data" } as const;
+const FAMILY = { sft: "dev", cpt: "dev", embeddings: "embed", reranker: "embed", classification: "data", ocr: "data" } as const;
 
 export function ModelStep() {
   const t = useT();
-  const { draft, edit, model, setModel, system, mode } = useStore();
+  const { draft, edit, model, setModel, setStats, system, mode } = useStore();
   const advanced = mode === "advanced";
   const [query, setQuery] = useState("");
   const [kervyn, setKervyn] = useState<ModelSummary[] | null>(null);
@@ -39,8 +39,10 @@ export function ModelStep() {
   }, [query, draft.task]);
 
   const chooseTask = (task: Task) => {
-    const method = methodsFor(task).includes(draft.method) ? draft.method : methodsFor(task)[0];
-    edit((d) => ({ ...d, task, method, train: defaultTrain(task, method, model?.params ?? null) }));
+    const methods = methodsFor(task, model);
+    const method = methods.includes(draft.method) ? draft.method : methods[0];
+    if (task !== draft.task) setStats(null); // la revisión de los datos era de otra tarea
+    edit((d) => ({ ...d, task, method, train: { ...defaultTrain(task, method, model?.params ?? null), ocr_task: d.train.ocr_task } }));
   };
 
   const choose = async (id: string) => {
@@ -51,13 +53,20 @@ export function ModelStep() {
       setModel(detail);
       const memory = system?.gpus[0]?.memory_gb ?? null;
       const train = defaultTrain(draft.task, draft.method, detail.params);
-      const method = recommendMethod(detail.params, draft.task, train, memory);
-      edit((d) => ({ ...d, method, train: defaultTrain(d.task, method, detail.params),
+      const method = recommendMethod(detail.params, draft.task, train, memory, detail);
+      edit((d) => ({ ...d, method, train: { ...defaultTrain(d.task, method, detail.params), ocr_task: d.train.ocr_task },
         name: d.name || `${id.split("/").pop()?.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${d.task}` }));
     } catch (e) {
       setError(String(e));
     }
   };
+
+  // familia OCR del modelo elegido (solo cuenta si la tarea es OCR)
+  const family = draft.task === "ocr" ? ocrFamily(model) : null;
+  const kervynOwn = !!model && model.id.startsWith("Kervyn-AI/");
+  const visionOk = model?.pipeline === "image-to-text" || model?.pipeline === "image-text-to-text";
+  // un Kervyn OCR que no es de Kervyn-AI trae su propio código: hay que dar permiso aunque estés en modo sencillo
+  const needsRemoteCode = family === "kervyn" && !kervynOwn;
 
   const kervynForTask = (kervyn ?? []).filter((m) => m.tasks.includes(draft.task));
   const others = (results ?? []).filter((m) => !m.kervyn);
@@ -123,12 +132,22 @@ export function ModelStep() {
                 <Leader k={t("model.size")} v={f.gb(model.size_gb)} />
                 <Leader k="Hugging Face" v={`${f.compact(model.downloads)} ${t("common.downloads")}`} />
               </div>
-              {model.tasks.length > 0 && !model.tasks.includes(draft.task) && (
+              {/* OCR: un aviso según la familia del modelo */}
+              {draft.task === "ocr" && family === "kervyn" && (
+                kervynOwn
+                  ? <Notice>{t("model.ocrKervyn")}</Notice>
+                  : <Notice tone="warn">{t("model.ocrKervynOther")}</Notice>
+              )}
+              {draft.task === "ocr" && family === "seq2seq" && <Notice>{t("model.ocrSeq2seq")}</Notice>}
+              {draft.task === "ocr" && family === "vlm" && (visionOk
+                ? <Notice>{t("model.ocrVlm")}</Notice>
+                : <Notice tone="warn">{t("model.ocrNoVision")}</Notice>)}
+              {model.tasks.length > 0 && !model.tasks.includes(draft.task) && !(draft.task === "ocr" && family === "vlm") && (
                 <Notice tone="warn">{t("model.taskMismatch", { task: t(`task.${draft.task}` as const) })}</Notice>
               )}
               {model.gated && <Notice tone="warn"><strong>{t("model.gated")}.</strong> {t("model.gatedHelp")}</Notice>}
               {draft.task === "sft" && !model.has_chat_template && <Notice>{t("model.noChat")}</Notice>}
-              {(advanced || draft.model.trust_remote_code) && (
+              {(advanced || draft.model.trust_remote_code || needsRemoteCode) && (
                 <Toggle checked={draft.model.trust_remote_code} onChange={(v) => edit((d) => ({ ...d, model: { ...d.model, trust_remote_code: v } }))}>
                   <span className="row"><Code2 size={14} />{t("model.trust")}</span>
                 </Toggle>
@@ -158,7 +177,7 @@ function ModelRows({ models, selected, onPick }: { models: ModelSummary[]; selec
   // ni con el método que menos memoria gasta (QLoRA en modelos de lenguaje) cabe en la GPU elegida
   const tooBig = (params: number | null) => {
     if (!params || !memory) return false;
-    const e = estimateVram(params, draft.task, CAUSAL.includes(draft.task) ? "qlora" : "full", draft.train, 8);
+    const e = estimateVram(params, draft.task, usesAdapters(draft.task) ? "qlora" : "full", draft.train, 8);
     return fit(e?.total ?? null, memory) === "no";
   };
   return (

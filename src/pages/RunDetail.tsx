@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, CopyPlus, ExternalLink, FolderOpen, Link2, MessageSquare, OctagonX, Square, Trash2 } from "lucide-react";
-import { api, on, openExternal, openFolder } from "../lib/api";
+import { ArrowLeft, CopyPlus, ExternalLink, FolderOpen, Image as ImageIcon, Link2, MessageSquare, OctagonX, Square, Trash2 } from "lucide-react";
+import { api, on, openExternal, openFolder, pickImage } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import * as f from "../lib/format";
 import { completeDraft } from "../lib/presets";
 import type { Draft, JobEvent, JobMeta, Target } from "../lib/types";
 import { LineChart } from "../components/LineChart";
-import { Badge, Leader, Meter, Notice, Panel, Spinner, Stat } from "../components/ui";
+import { Badge, Leader, Meter, Notice, Panel, Segmented, Spinner, Stat } from "../components/ui";
 import { StatusBadge, whereLabel } from "./Runs";
 
 /** «nombre» → «nombre-2», «nombre-2» → «nombre-3». */
@@ -24,9 +24,9 @@ async function reuse(meta: JobMeta) {
   const store = useStore.getState();
   store.loadDraft(draft, 4);
   api.hfModel(draft.model.id).then(store.setModel).catch(() => undefined);
-  if (draft.data.source === "local" && draft.data.train) {
-    api.previewFile(draft.data.train).then((p) => store.setRows(p.total_rows)).catch(() => undefined);
-    api.dataStats(draft.data.train, draft.task).then(store.setStats).catch(() => undefined);
+  if ((draft.data.source === "local" || draft.data.source === "git") && draft.data.train) {
+    api.previewFile(draft.data.train, 8, draft.task, draft.data.extensions).then((p) => store.setRows(p.total_rows)).catch(() => undefined);
+    api.dataStats(draft.data.train, draft.task, draft.data.extensions, draft.data.columns).then(store.setStats).catch(() => undefined);
   }
 }
 
@@ -131,6 +131,11 @@ export function RunDetail() {
             {view.data && <Leader k={t("wiz.data")} v={`${(view.data.rows_train as number)?.toLocaleString()} + ${(view.data.rows_eval as number ?? 0).toLocaleString()} · ${view.data.format ?? ""}`} />}
             {view.data?.tokens_mean != null && <Leader k="tokens" v={`media ${f.num(view.data.tokens_mean as number, 0)} · p95 ${view.data.tokens_p95}`} />}
             {view.model && <Leader k="dispositivo" v={`${view.model.device} · ${view.model.precision}`} />}
+            {typeof meta.summary?.cer === "number" && (
+              <Leader k={t("run.cer")} v={typeof meta.summary.cer_before === "number"
+                ? `${f.num(meta.summary.cer * 100, 2)} % · ${t("run.cerBefore", { p: `${f.num(meta.summary.cer_before * 100, 2)} %` })}`
+                : `${f.num(meta.summary.cer * 100, 2)} %`} />
+            )}
             {meta.summary && <Leader k={t("run.loss")} v={f.num(meta.summary.final_loss as number, 4)} />}
             {meta.summary?.eval_loss != null && <Leader k={t("run.evalLoss")} v={f.num(meta.summary.eval_loss as number, 4)} />}
             {meta.summary?.accuracy != null && <Leader k="accuracy" v={`${f.num((meta.summary.accuracy as number) * 100, 1)} %`} />}
@@ -151,6 +156,7 @@ export function RunDetail() {
       </div>
 
       {meta.status === "done" && (meta.task === "sft" || meta.task === "cpt") && (meta.target.kind === "local" || meta.downloaded) && <Playground id={meta.id} />}
+      {meta.status === "done" && meta.task === "ocr" && (meta.target.kind === "local" || meta.downloaded) && <OcrPlayground id={meta.id} kervyn={meta.summary?.family === "kervyn-ocr"} />}
     </div>
   );
 }
@@ -196,9 +202,72 @@ function Playground({ id }: { id: string }) {
   );
 }
 
+/** Prueba de un modelo de OCR: lee una imagen con el modelo base y con el entrenado, lado a lado. */
+function OcrPlayground({ id, kervyn }: { id: string; kervyn: boolean }) {
+  const t = useT();
+  const engine = useStore((s) => s.engine);
+  const [path, setPath] = useState<string | null>(null);
+  const [mode, setMode] = useState<"page" | "block">("page");
+  const [task, setTask] = useState<"text" | "table" | "formula">("text");
+  const [before, setBefore] = useState<string | null>(null);
+  const [after, setAfter] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pick = async () => {
+    const chosen = await pickImage().catch(() => null);
+    if (chosen) setPath(chosen);
+  };
+  const read = async () => {
+    if (!path) return;
+    setBusy(true);
+    setError(null);
+    setBefore(null);
+    setAfter(null);
+    try {
+      const [a, b] = await Promise.all([api.jobOcr(id, path, false, mode, task), api.jobOcr(id, path, true, mode, task)]);
+      setBefore(a.text);
+      setAfter(b.text);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Panel title={t("run.ocrTry")}>
+      <div className="stack">
+        {!engine?.ready && <Notice tone="warn">{t("home.engineHelp")}</Notice>}
+        <div className="row wrap">
+          <button className="btn" onClick={pick}><ImageIcon size={15} />{t("run.ocrPick")}</button>
+          {path && <span className="mono small">{f.basename(path)}</span>}
+        </div>
+        {kervyn && (
+          <div className="stack tight">
+            <Segmented value={mode} onChange={setMode} options={[{ value: "page", label: t("run.ocrPage") }, { value: "block", label: t("run.ocrBlock") }]} />
+            {mode === "block" && (
+              <Segmented value={task} onChange={setTask}
+                options={[{ value: "text", label: t("run.ocrTaskText") }, { value: "table", label: t("run.ocrTaskTable") }, { value: "formula", label: t("run.ocrTaskFormula") }]} />
+            )}
+            <span className="small muted">{t("run.ocrModeHelp")}</span>
+            <span className="small muted">{t("run.ocrSlow")}</span>
+          </div>
+        )}
+        <div className="row"><button className="btn primary" disabled={!path || busy || !engine?.ready} onClick={read}>{busy ? <Spinner /> : <MessageSquare size={15} />}{t("run.ocrRead")}</button></div>
+        {error && <Notice tone="danger"><span className="small mono">{error}</span></Notice>}
+        {(before != null || after != null) && (
+          <div className="grid two">
+            <div className="stack tight"><Badge>{t("run.before")}</Badge><div className="console" style={{ whiteSpace: "pre-wrap" }}>{before}</div></div>
+            <div className="stack tight"><Badge tone="ink">{t("run.after")}</Badge><div className="console" style={{ whiteSpace: "pre-wrap" }}>{after}</div></div>
+          </div>
+        )}
+      </div>
+    </Panel>
+  );
+}
+
 const STAGES: Record<string, string> = {
   installing: "Preparando el entorno", uploading: "Subiendo el trabajo", loading_data: "Cargando los datos", loading_model: "Cargando el modelo",
-  training: "Entrenando", saving: "Guardando", merging: "Uniendo el adaptador", pushing: "Publicando en Hugging Face", downloading: "Bajando el resultado",
+  training: "Entrenando", saving: "Guardando", merging: "Uniendo el adaptador", pushing: "Publicando en Hugging Face", downloading: "Bajando el resultado", measuring: "Midiendo el error (CER)",
 };
 
 function stageLabel(stage: string) {

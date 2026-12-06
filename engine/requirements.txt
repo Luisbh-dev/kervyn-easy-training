@@ -1,5 +1,6 @@
-# Motor de entrenamiento de Kervyn Easy Training. PyTorch se instala aparte con
-# `uv pip install torch --torch-backend=auto` (elige CUDA, ROCm o CPU según la máquina).
+# Motor de entrenamiento de Kervyn Easy Training. PyTorch (y torchvision, que piden los procesadores de imagen de
+# los modelos de OCR) se instala aparte con `uv pip install torch torchvision --torch-backend=auto` (elige CUDA, ROCm o
+# CPU según la máquina).
 transformers>=4.46
 peft>=0.13
 accelerate>=1.0
@@ -7,4 +8,8 @@ datasets>=3.0
 sentence-transformers>=3.3
 safetensors>=0.4
 huggingface_hub>=0.26
+# OCR: imágenes, PDF (probar el modelo con una página) y el código de Kervyn OCR (lee su configuración con PyYAML)
+pillow>=10.0
+pymupdf>=1.24
+pyyaml>=6.0
 bitsandbytes>=0.45; sys_platform != "darwin"

@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, Check, ClipboardCopy, FileUp, Rocket, RotateCcw 
 import { api } from "../lib/api";
 import { useT, type Key } from "../lib/i18n";
 import { useStore } from "../lib/store";
-import { CAUSAL, completeDraft, estimateSteps, estimateVram } from "../lib/presets";
+import { CAUSAL, completeDraft, estimateSteps, estimateVram, ocrFamily, usesAdapters } from "../lib/presets";
 import { useEstimate } from "../lib/estimate";
 import * as f from "../lib/format";
 import type { Draft } from "../lib/types";
@@ -14,6 +14,9 @@ import { TrainStep } from "./TrainStep";
 import { ComputeStep } from "./ComputeStep";
 
 const STEPS: Key[] = ["wiz.model", "wiz.data", "wiz.train", "wiz.compute", "wiz.review"];
+
+/** Qué hay en las imágenes de OCR, para la revisión. */
+const OCR_WHAT: Record<string, Key> = { auto: "data.ocrAuto", text: "data.ocrText", table: "data.ocrTable", formula: "data.ocrFormula" };
 
 /** Lo que falta en cada paso (vacío = se puede seguir). */
 export function missing(draft: Draft): string[][] {
@@ -36,7 +39,9 @@ export function NewJob() {
   const { step, setStep, draft, resetDraft, openRun, mode, setMode } = useStore();
   const gaps = missing(draft);
   const where = draft.target.kind === "ssh" && draft.target.name ? draft.target.name : t(`compute.${draft.target.kind}` as const);
-  const summary = [draft.model.id.split("/").pop(), draft.data.train ? f.basename(draft.data.train) : "", t(`method.${draft.method}` as const), where, ""];
+  // Con un repositorio de Git se muestra su nombre, no la carpeta de la app
+  const dataName = draft.data.source === "git" && draft.data.repo ? (draft.data.repo.repo.split("/").pop() ?? "") : draft.data.train ? f.basename(draft.data.train) : "";
+  const summary = [draft.model.id.split("/").pop(), dataName, t(`method.${draft.method}` as const), where, ""];
   return (
     <div className="page fade-in">
       <div className="page-head">
@@ -113,7 +118,10 @@ function Review({ onLaunched }: { onLaunched: (id: string) => void }) {
           <Leader k={t("model.params")} v={f.params(model?.params)} />
           <Leader k={t("train.method")} v={`${t(`method.${draft.method}` as const)}${draft.method !== "full" ? ` · r ${draft.lora.r}` : ""}`} />
           <hr className="rule" />
-          <Leader k={t("wiz.data")} v={draft.data.train ? (draft.data.source === "hub" ? draft.data.train : f.basename(draft.data.train)) : "—"} title={draft.data.train} />
+          <Leader k={t("wiz.data")} v={draft.data.train ? (draft.data.source === "hub" ? draft.data.train
+            : draft.data.source === "git" ? t("git.from", { repo: draft.data.repo?.repo ?? f.basename(draft.data.train), branch: draft.data.repo?.branch ?? "" })
+            : f.basename(draft.data.train)) : "—"} title={draft.data.train} />
+          {draft.task === "ocr" && <Leader k={t("data.ocrWhat")} v={t(OCR_WHAT[draft.train.ocr_task] ?? "data.ocrAuto")} />}
           <Leader k={t("data.detected")} v={draft.data.format} />
           <Leader k={t("data.rowsLabel")} v={rows != null ? rows.toLocaleString() : "—"} />
           <Leader k={t("data.evalFraction")} v={`${Math.round(draft.data.eval_fraction * 100)} %`} />
@@ -154,6 +162,10 @@ function Review({ onLaunched }: { onLaunched: (id: string) => void }) {
           <Notice tone="warn">{t("est.budgetShort", { cap: f.money((target as { budget_usd: number }).budget_usd), high: f.money(time.costHigh) })}</Notice>
         )}
         {cloud && <Notice tone="warn">{t("review.cloudNote")}</Notice>}
+        {draft.task === "ocr" && (draft.data.source === "local" || draft.data.source === "git") && target.kind !== "local"
+          && /\.(jsonl?|csv|tsv)$/i.test(draft.data.train) && (
+          <Notice tone="warn"><span className="small">{t("review.ocrUpload", { dir: draft.data.train.replace(/[\\/][^\\/]*$/, "") || draft.data.train })}</span></Notice>
+        )}
         {error && <Notice tone="danger"><span className="small mono" style={{ whiteSpace: "pre-wrap" }}>{error}</span></Notice>}
         <button className="btn primary" style={{ height: 44 }} disabled={gaps.length > 0 || launching} onClick={launch}>
           {launching ? <Spinner /> : <Rocket size={16} />}{t("wiz.launch")}
@@ -170,10 +182,12 @@ function yes(value: boolean) {
 /** Los ajustes del modo avanzado, para revisarlos antes de lanzar. */
 function AdvancedReview() {
   const t = useT();
-  const { draft } = useStore();
+  const { draft, model } = useStore();
   const train = draft.train;
   const lora = draft.lora;
-  const lora_on = CAUSAL.includes(draft.task) && draft.method !== "full";
+  const lora_on = usesAdapters(draft.task, model) && draft.method !== "full";
+  const family = draft.task === "ocr" ? ocrFamily(model) : null;
+  const vlmLike = draft.task === "ocr" && (family === "vlm" || family === null);
   return (
     <Panel title={t("review.advanced")}>
       <div className="leaders small">
@@ -183,12 +197,17 @@ function AdvancedReview() {
         <Leader k={t("train.wd")} v={f.num(train.weight_decay)} />
         <Leader k={t("train.clip")} v={f.num(train.max_grad_norm)} />
         <Leader k={t("train.precision")} v={train.precision} />
-        {CAUSAL.includes(draft.task) && <Leader k={t("train.attention")} v={train.attention} />}
+        {(CAUSAL.includes(draft.task) || vlmLike) && <Leader k={t("train.attention")} v={train.attention} />}
         {lora_on && <Leader k="LoRA" v={`r ${lora.r} · α ${lora.alpha} · ${lora.target_modules}${lora.rslora ? " · rsLoRA" : ""}${lora.dora ? " · DoRA" : ""}`} title={lora.target_modules} />}
         <Leader k={t("train.early")} v={train.early_stopping > 0 ? train.early_stopping : yes(train.best_at_end)} />
         {draft.task === "sft" && <Leader k={t("train.neftune")} v={train.neftune || "no"} />}
         {draft.task === "sft" && <Leader k={t("data.system")} v={draft.data.system_prompt.trim() ? `${draft.data.system_prompt.trim().slice(0, 40)}…` : "—"} title={draft.data.system_prompt} />}
         {draft.task === "embeddings" && <Leader k={t("train.embedLoss")} v={`${train.embed_loss}${train.matryoshka_dims ? ` · Matryoshka ${train.matryoshka_dims}` : ""}`} />}
+        {draft.task === "ocr" && <Leader k={t("train.ocrSamples")} v={train.ocr_eval_samples || "no"} />}
+        {draft.task === "ocr" && family === "kervyn" && <Leader k={t("train.ocrAugment")} v={yes(train.ocr_augment)} />}
+        {vlmLike && (
+          <Leader k={t("train.ocrPrompt")} v={train.ocr_prompt.trim() ? (train.ocr_prompt.trim().length > 40 ? `${train.ocr_prompt.trim().slice(0, 40)}…` : train.ocr_prompt.trim()) : "—"} title={train.ocr_prompt} />
+        )}
         {draft.task === "classification" && <Leader k={t("train.smoothing")} v={f.num(train.label_smoothing)} />}
         <Leader k={t("data.eval")} v={draft.data.eval ? (draft.data.source === "hub" ? `split ${draft.data.eval_split}` : f.basename(draft.data.eval)) : `${Math.round(draft.data.eval_fraction * 100)} %`} />
         <Leader k={t("train.seed")} v={train.seed} />

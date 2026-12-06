@@ -21,11 +21,14 @@ código. Los modelos de [Kervyn](https://huggingface.co/Kervyn-AI) salen los pri
 del Hub.
 
 1. **Modelo.** Eliges qué quieres conseguir (chat e instrucciones, conocimiento a partir de textos, embeddings para
-   búsqueda, reranker o clasificación) y el modelo: los de Kervyn, los populares o cualquiera buscando en Hugging Face.
-   Ves parámetros, licencia, si requiere aceptar licencia y si trae plantilla de chat.
-2. **Datos.** Un fichero tuyo (JSONL, JSON, CSV, TSV, Parquet, TXT, Markdown o una carpeta de textos) o un conjunto de
-   Hugging Face. El formato se detecta solo (conversaciones, pregunta y respuesta, Alpaca, texto, pares, tripletes,
-   etiquetas) y puedes indicar a mano qué columna es cada cosa. Vista previa y parte de evaluación. La aplicación
+   búsqueda, reranker, clasificación u **OCR**) y el modelo: los de Kervyn, los populares o cualquiera buscando en
+   Hugging Face. Ves parámetros, licencia, si requiere aceptar licencia y si trae plantilla de chat.
+2. **Datos.** Un fichero tuyo (JSONL, JSON, CSV, TSV, Parquet, TXT, Markdown o una carpeta de textos), un conjunto de
+   Hugging Face o **un repositorio tuyo de GitHub o GitLab** (también un GitLab propio): con tu token ves tus
+   repositorios, eliges la rama y usas su código y documentación como textos, un fichero de datos que tenga dentro o,
+   para OCR, una carpeta de imágenes. El formato se detecta solo (conversaciones, pregunta y respuesta, Alpaca, texto,
+   pares, tripletes, etiquetas, imagen y su texto) y puedes indicar a mano qué columna es cada cosa. Vista previa y
+   parte de evaluación. La aplicación
    **revisa el fichero entero**: ejemplos repetidos, vacíos o ilegibles, conversaciones sin respuesta, longitud en tokens
    (con la longitud máxima recomendada, que en modo sencillo se pone sola) y reparto de etiquetas. Puedes arrastrar el
    fichero a la ventana o, si no tienes datos a mano, probar con un conjunto de ejemplo de Hugging Face.
@@ -55,6 +58,25 @@ del Hub.
    antes y después. El progreso se ve en el título de la ventana y, al terminar, la aplicación avisa en la barra de
    tareas. **Repetir con cambios** abre la configuración de cualquier ejecución en el asistente.
 
+### OCR
+
+Para enseñar a un OCR a leer tus documentos (facturas, formularios, boletines, tablas, fórmulas):
+
+- **Kervyn OCR** ([Kervyn-AI/Kervyn-OCR-130M-Preview](https://huggingface.co/Kervyn-AI/Kervyn-OCR-130M-Preview)), el
+  OCR propio de Kervyn: se entrena entero (130 M de parámetros, cabe en casi cualquier GPU) con sus mismas piezas
+  (recorte llevado al tamaño de letra que conoce, degradación leve de documento, tablas en OTSL, fórmulas en LaTeX).
+  Aprende de **recortes** (una línea, un párrafo, una tabla o una fórmula): lo que mejora es la lectura de cada
+  región; la maquetación de la página no se entrena. El resultado es una carpeta como la del modelo original y se usa
+  igual.
+- **TrOCR, Donut** y demás codificador–decodificador de visión: se entrenan enteros.
+- **Modelos de chat con imagen** (Qwen2-VL, olmOCR, LightOnOCR…): LoRA, QLoRA o completo, con la imagen y una
+  instrucción en el turno del usuario y la transcripción en el del asistente.
+
+Los datos: una carpeta con cada imagen junto a su texto (`factura-001.png` + `factura-001.txt`, `.gt.txt` o `.md`), un
+JSONL o CSV que nombra cada imagen, o un conjunto de Hugging Face con imágenes. Las tablas pueden venir en Markdown o
+HTML y las fórmulas entre `$$`. Antes y después de entrenar se mide el **error por carácter (CER)** en ejemplos de
+evaluación, y al acabar puedes **probarlo** con una imagen o un PDF y comparar lo que leen el modelo base y el ajustado.
+
 | Inicio | Ejecución en vivo (modo oscuro) |
 |---|---|
 | <img src="docs/capturas/inicio.png" alt="Inicio: tu máquina y los modelos de Kervyn"> | <img src="docs/capturas/ejecucion-oscuro.png" alt="Ejecución en vivo"> |
@@ -65,8 +87,9 @@ del Hub.
 
 ## Seguridad y dinero
 
-- Las claves (Hugging Face, RunPod, Vast.ai) van al **llavero del sistema** (Administrador de credenciales de Windows,
-  Llavero de macOS, Secret Service en Linux). Nunca a ficheros ni de vuelta enteras a la interfaz.
+- Las claves (Hugging Face, RunPod, Vast.ai, GitHub, GitLab) van al **llavero del sistema** (Administrador de
+  credenciales de Windows, Llavero de macOS, Secret Service en Linux). Nunca a ficheros ni de vuelta enteras a la
+  interfaz. El token de GitHub solo se manda a GitHub y el de GitLab, solo a tu servidor de GitLab.
 - Las máquinas alquiladas **se borran siempre al terminar**, bien o mal, y se comprueba que ya no existen. Si cierras
   la aplicación con una en marcha, al abrirla te avisa y te deja seguirla o borrarla.
 - **Tope de gasto** por trabajo: al llegar, se para el entrenamiento, se guarda lo hecho y se borra la máquina.
@@ -84,8 +107,9 @@ del Hub.
 
 ```
 src/             interfaz (React)
-src-tauri/       núcleo (Rust): hardware, llavero, Hugging Face, revisión de datos, trabajos, entornos, SSH, RunPod, Vast.ai
-engine/          motor (Python): python -m ket detect | inspect | train | merge | generate
+src-tauri/       núcleo (Rust): hardware, llavero, Hugging Face, GitHub y GitLab, revisión de datos, trabajos, entornos,
+                 SSH, RunPod, Vast.ai
+engine/          motor (Python): python -m ket detect | inspect | train | merge | generate | ocr
   bootstrap.sh   arranque de un trabajo en un servidor Linux (instala uv y el entorno, entrena)
 ```
 
@@ -114,7 +138,7 @@ Pruebas:
 
 ```bash
 # motor (modelos diminutos, en CPU, ~1 min)
-cd engine && uv run --with torch --with-requirements requirements.txt --with pytest python -m pytest tests -q
+cd engine && uv run --with torch --with torchvision --with-requirements requirements.txt --with pytest python -m pytest tests -q
 # interfaz
 npm run build
 # núcleo
@@ -122,6 +146,11 @@ cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
 Instaladores: etiqueta `vX.Y.Z` y GitHub Actions los construye para las tres plataformas (`.github/workflows/release.yml`).
+
+## Colabora
+
+Si Kervyn te resulta útil, un café ayuda a pagar las próximas horas de entrenamiento:
+[**Buy me a coffee**](https://buymeacoffee.com/luisbh) ☕
 
 ## Licencia
 
@@ -140,12 +169,15 @@ A desktop app (Windows, macOS and Linux) to fine-tune Hugging Face models on you
 interface is available in Spanish and English (**Settings → Language**).
 
 1. **Model.** Choose what you want to achieve (chat and instructions, knowledge from raw text, embeddings for search,
-   a reranker or classification) and the model: Kervyn's, the popular ones, or any model you find by searching Hugging
-   Face. You see its parameters, licence, whether it is gated (you must accept a licence) and whether it ships a chat
-   template.
-2. **Data.** A file of your own (JSONL, JSON, CSV, TSV, Parquet, TXT, Markdown or a folder of texts) or a Hugging Face
-   dataset. The format is detected automatically (conversations, question and answer, Alpaca, raw text, pairs,
-   triplets, labels) and you can map by hand which column is which. Preview and an evaluation split. The app **checks
+   a reranker, classification or **OCR**) and the model: Kervyn's, the popular ones, or any model you find by searching
+   Hugging Face. You see its parameters, licence, whether it is gated (you must accept a licence) and whether it ships a
+   chat template.
+2. **Data.** A file of your own (JSONL, JSON, CSV, TSV, Parquet, TXT, Markdown or a folder of texts), a Hugging Face
+   dataset or **one of your GitHub or GitLab repositories** (self-hosted GitLab too): with your token you see your
+   repositories, pick the branch and use its code and docs as texts, a data file inside it or, for OCR, a folder of
+   images. The format is detected automatically (conversations, question and answer, Alpaca, raw text, pairs,
+   triplets, labels, image and its text) and you can map by hand which column is which. Preview and an evaluation
+   split. The app **checks
    the whole file**: duplicated, empty or unreadable examples, conversations without a reply, length in tokens (with the
    recommended max length, which simple mode sets by itself) and the label balance. You can drag the file onto the
    window or, if you have no data at hand, try an example dataset from Hugging Face.
@@ -175,6 +207,24 @@ interface is available in Spanish and English (**Settings → Language**).
    Progress shows in the window title and, when it finishes, the app flags itself in the taskbar. **Repeat with
    changes** opens the configuration of any run in the wizard.
 
+### OCR
+
+To teach an OCR model to read your documents (invoices, forms, gazettes, tables, formulas):
+
+- **Kervyn OCR** ([Kervyn-AI/Kervyn-OCR-130M-Preview](https://huggingface.co/Kervyn-AI/Kervyn-OCR-130M-Preview)),
+  Kervyn's own OCR: trained whole (130 M parameters, fits almost any GPU) with its own pieces (the crop brought to the
+  letter size it knows, light document degradation, tables in OTSL, formulas in LaTeX). It learns from **crops** (a
+  line, a paragraph, a table or a formula): what improves is how each region is read; the page layout isn't trained.
+  The result is a folder like the original model's and is used the same way.
+- **TrOCR, Donut** and other vision encoder–decoders: trained whole.
+- **Vision chat models** (Qwen2-VL, olmOCR, LightOnOCR…): LoRA, QLoRA or full, with the image and an instruction in
+  the user turn and the transcription in the assistant turn.
+
+The data: a folder with each image next to its text (`invoice-001.png` + `invoice-001.txt`, `.gt.txt` or `.md`), a
+JSONL or CSV naming each image, or a Hugging Face dataset with images. Tables can come in Markdown or HTML and formulas
+between `$$`. Before and after training the **character error rate (CER)** is measured on evaluation examples, and
+when it finishes you can **try it** with an image or a PDF and compare what the base and the fine-tuned model read.
+
 | Home | Live run (dark mode) |
 |---|---|
 | <img src="docs/capturas/inicio.png" alt="Home: your machine and Kervyn's models"> | <img src="docs/capturas/ejecucion-oscuro.png" alt="Live run"> |
@@ -185,8 +235,9 @@ interface is available in Spanish and English (**Settings → Language**).
 
 ### Safety and money
 
-- Keys (Hugging Face, RunPod, Vast.ai) go to the **system keychain** (Windows Credential Manager, macOS Keychain,
-  Secret Service on Linux). Never to files, and never back to the interface in full.
+- Keys (Hugging Face, RunPod, Vast.ai, GitHub, GitLab) go to the **system keychain** (Windows Credential Manager,
+  macOS Keychain, Secret Service on Linux). Never to files, and never back to the interface in full. The GitHub token
+  is only sent to GitHub and the GitLab one only to your GitLab server.
 - Rented machines **are always deleted when the job ends**, whether it succeeds or fails, and the app checks that they
   are gone. If you close the app while one is running, it warns you when you open it again and lets you follow or
   delete it.
@@ -205,8 +256,9 @@ interface is available in Spanish and English (**Settings → Language**).
 
 ```
 src/             interface (React)
-src-tauri/       core (Rust): hardware, keychain, Hugging Face, data check, jobs, environments, SSH, RunPod, Vast.ai
-engine/          engine (Python): python -m ket detect | inspect | train | merge | generate
+src-tauri/       core (Rust): hardware, keychain, Hugging Face, GitHub and GitLab, data check, jobs, environments, SSH,
+                 RunPod, Vast.ai
+engine/          engine (Python): python -m ket detect | inspect | train | merge | generate | ocr
   bootstrap.sh   starts a job on a Linux server (installs uv and the environment, trains)
 ```
 
@@ -235,7 +287,7 @@ Tests:
 
 ```bash
 # engine (tiny models, on CPU, ~1 min)
-cd engine && uv run --with torch --with-requirements requirements.txt --with pytest python -m pytest tests -q
+cd engine && uv run --with torch --with torchvision --with-requirements requirements.txt --with pytest python -m pytest tests -q
 # interface
 npm run build
 # core
@@ -243,6 +295,11 @@ cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
 Installers: a `vX.Y.Z` tag and GitHub Actions builds them for the three platforms (`.github/workflows/release.yml`).
+
+### Contribute
+
+If Kervyn is useful to you, a coffee helps pay for the next training hours:
+[**Buy me a coffee**](https://buymeacoffee.com/luisbh) ☕
 
 ### Licence
 

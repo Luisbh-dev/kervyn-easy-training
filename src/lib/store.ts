@@ -43,6 +43,9 @@ interface State {
   envs: SshEnv[];
   /** Entorno con el que empieza cada ajuste nuevo: `local`, `runpod`, `vast` o `ssh:<id>`. */
   defaultEnv: string;
+  /** Servidor de GitLab (vacío = gitlab.com). El token de GitLab solo se manda a ese servidor. */
+  gitlabHost: string;
+  setGitlabHost: (host: string) => void;
   go: (page: Page) => void;
   openRun: (id: string) => void;
   setStep: (step: number) => void;
@@ -79,6 +82,11 @@ export const useStore = create<State>((set, get) => ({
   engine: null,
   envs: [],
   defaultEnv: saved<string>("ket.defaultEnv", "local"),
+  gitlabHost: saved<string>("ket.gitlabHost", ""),
+  setGitlabHost: (host) => {
+    save("ket.gitlabHost", host.trim());
+    set({ gitlabHost: host.trim() });
+  },
   go: (page) => set({ page }),
   openRun: (id) => set({ page: "run", runId: id }),
   setStep: (step) => set({ step }),

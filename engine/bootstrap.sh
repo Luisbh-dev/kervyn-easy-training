@@ -26,7 +26,7 @@ if [ ! -x "$PY" ] || [ ! -f "$ENV/.ket-ok" ]; then
     uv venv -q --system-site-packages --python "$SYSPY" "$ENV" || exit 3      # PyTorch de la imagen (RunPod, Vast…)
   else
     uv venv -q --python 3.12 "$ENV" || exit 3
-    uv pip install -q --python "$PY" torch --torch-backend=auto || { ev error '"message": "No se pudo instalar PyTorch"'; exit 3; }
+    uv pip install -q --python "$PY" torch torchvision --torch-backend=auto || { ev error '"message": "No se pudo instalar PyTorch"'; exit 3; }
   fi
   uv pip install -q --python "$PY" -r engine/requirements.txt || { ev error '"message": "No se pudieron instalar las bibliotecas de entrenamiento"'; exit 3; }
   touch "$ENV/.ket-ok"

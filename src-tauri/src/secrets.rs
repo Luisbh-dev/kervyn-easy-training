@@ -1,10 +1,11 @@
-//! Claves (Hugging Face, RunPod, Vast.ai) en el llavero del sistema: Administrador de credenciales en Windows, Llavero
-//! en macOS, Secret Service en Linux. Nunca en ficheros de la aplicación ni de vuelta enteras a la interfaz.
+//! Claves (Hugging Face, RunPod, Vast.ai, GitHub y GitLab) en el llavero del sistema: Administrador de credenciales en
+//! Windows, Llavero en macOS, Secret Service en Linux. Nunca en ficheros de la aplicación ni de vuelta enteras a la
+//! interfaz.
 
 use crate::util::{err, Res};
 
 const SERVICE: &str = "ai.kervyn.easytraining";
-pub const NAMES: [&str; 3] = ["hf_token", "runpod_api_key", "vast_api_key"];
+pub const NAMES: [&str; 5] = ["hf_token", "runpod_api_key", "vast_api_key", "github_token", "gitlab_token"];
 
 fn entry(name: &str) -> Res<keyring::Entry> {
     if !NAMES.contains(&name) {

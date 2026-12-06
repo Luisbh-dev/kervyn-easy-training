@@ -45,7 +45,10 @@ pub fn tasks_for(pipeline: Option<&str>, library: Option<&str>, tags: &[String])
     let has = |t: &str| tags.iter().any(|tag| tag == t);
     let list: &[&str] = match pipeline {
         Some("text-generation") | Some("text2text-generation") | Some("conversational") => &["sft", "cpt"],
-        Some("image-text-to-text") => &["sft"],
+        // los OCR de ahora son modelos de imagen y texto (olmOCR, PaddleOCR-VL…): con la etiqueta «ocr», OCR primero
+        Some("image-to-text") => &["ocr"],
+        Some("image-text-to-text") if has("ocr") => &["ocr", "sft"],
+        Some("image-text-to-text") => &["sft", "ocr"],
         Some("sentence-similarity") | Some("feature-extraction") => &["embeddings"],
         Some("text-ranking") => &["reranker"],
         Some("text-classification") | Some("zero-shot-classification") => &["classification", "reranker"],
@@ -96,6 +99,8 @@ pub async fn search(query: &str, task: Option<&str>, limit: u32, token: Option<&
         Some("embeddings") => url.push_str("&pipeline_tag=sentence-similarity"),
         Some("reranker") => url.push_str("&pipeline_tag=text-ranking"),
         Some("classification") => url.push_str("&pipeline_tag=text-classification"),
+        // sin texto, los OCR más usados (etiqueta «ocr»); buscando, cualquiera: TrOCR y otros no llevan la etiqueta
+        Some("ocr") if query.trim().is_empty() => url.push_str("&filter=ocr"),
         _ => {}
     }
     let list: Value = client(token)?.get(&url).send().await.map_err(err)?.error_for_status().map_err(err)?.json().await.map_err(err)?;
@@ -184,7 +189,9 @@ mod tests {
         assert_eq!(tasks_for(Some("text-generation"), None, &[]), vec!["sft", "cpt"]);
         assert_eq!(tasks_for(Some("sentence-similarity"), None, &[]), vec!["embeddings"]);
         assert_eq!(tasks_for(None, Some("sentence-transformers"), &[]), vec!["embeddings"]);
-        assert!(tasks_for(Some("image-to-text"), None, &[]).is_empty());
+        assert_eq!(tasks_for(Some("image-to-text"), None, &[]), vec!["ocr"]);
+        assert_eq!(tasks_for(Some("image-text-to-text"), Some("transformers"), &["ocr".to_string()]), vec!["ocr", "sft"]);
+        assert_eq!(tasks_for(Some("image-text-to-text"), None, &[]), vec!["sft", "ocr"]);
         assert_eq!(urlencode("Qwen 2/x"), "Qwen%202/x");
     }
 

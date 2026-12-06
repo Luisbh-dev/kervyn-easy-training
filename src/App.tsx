@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Activity, Home as HomeIcon, Plus, Server, Settings as SettingsIcon } from "lucide-react";
-import { api, on, requestAttention, setWindowTitle } from "./lib/api";
+import { api, on, openExternal, requestAttention, setWindowTitle } from "./lib/api";
 import { useT } from "./lib/i18n";
 import { useStore } from "./lib/store";
 import type { JobEvent, JobMeta, Page } from "./lib/types";
@@ -11,6 +11,9 @@ import { Runs } from "./pages/Runs";
 import { RunDetail } from "./pages/RunDetail";
 import { Settings } from "./pages/Settings";
 import { Environments } from "./pages/Environments";
+
+/** El Buy me a coffee de Kervyn (el mismo de kervyn.ai). */
+const COFFEE_URL = "https://buymeacoffee.com/luisbh";
 
 export function App() {
   const t = useT();
@@ -96,7 +99,21 @@ export function App() {
           </div>
           <span className="help">{t(mode === "simple" ? "mode.simpleHelp" : "mode.advancedHelp")}</span>
         </div>
-        <div className="foot">{t("foot.text")}<div className="mono" style={{ marginTop: 6 }}>v{__APP_VERSION__}</div></div>
+        <div className="foot">
+          {t("foot.text")}
+          <button type="button" className="btn small btn-coffee" title={t("foot.coffeeHelp")} onClick={() => openExternal(COFFEE_URL)}>
+            <svg className="cup" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path className="steam" d="M8.5 2.2c-.9 1.1.9 2.1 0 3.3" />
+              <path className="steam steam-2" d="M12.5 2.2c-.9 1.1.9 2.1 0 3.3" />
+              <path d="M4 8.5h12.5v5.5a5 5 0 0 1-5 5h-2.5a5 5 0 0 1-5-5Z" />
+              <path d="M16.5 10.5h1.2a2.6 2.6 0 0 1 0 5.2h-1.6" />
+              <path d="M3 21.5h14.5" />
+            </svg>
+            <span>Buy me a coffee</span>
+          </button>
+          <div className="sign">{t("foot.signFrom")} <span className="heart" role="img" aria-label={t("foot.love")}>❤</span> {t("foot.signAnd")} <span className="coffee" role="img" aria-label={t("foot.coffee")}>☕</span></div>
+          <div className="mono" style={{ marginTop: 6 }}>v{__APP_VERSION__}</div>
+        </div>
       </aside>
       <main className="main">
         {page === "home" && <Home />}

@@ -241,6 +241,11 @@ pub async fn start(app: AppHandle, id: String) -> Res<JobMeta> {
     if meta.status == "running" || meta.status == "provisioning" || meta.status == "preparing" {
         return Err("Este trabajo ya está en marcha".into());
     }
+    if !matches!(meta.target, Target::Local) {
+        // antes de alquilar nada: si las imágenes no caben en lo que se sube, se avisa ya
+        let job = read_json(&job_dir(&app, &id)?.join("job.json"))?;
+        check_remote_images(&job)?;
+    }
     let meta = update_meta(&app, &id, |m| {
         m.status = "preparing".into();
         m.started = Some(now());
@@ -272,6 +277,10 @@ async fn run_local(app: AppHandle, id: String) -> Res<()> {
     let python = crate::engine::python(&app)?;
     if !python.is_file() {
         return Err("Esta máquina todavía no tiene el entorno de entrenamiento. Prepáralo en Inicio.".into());
+    }
+    if crate::engine::outdated(&app).unwrap_or(false) {
+        note(&app, &id, "stage", json!({"stage": "installing", "detail": "Actualizando el entorno de entrenamiento"}));
+        crate::engine::ensure_current(&app).await?;
     }
     let dir = job_dir(&app, &id)?;
     let mut cmd = command(&python);
@@ -365,27 +374,146 @@ pub fn delete(app: &AppHandle, id: &str) -> Res<()> {
     std::fs::remove_dir_all(job_dir(app, id)?).map_err(err)
 }
 
-/// Rutas de datos locales del trabajo (para subirlas a un servidor).
-pub fn local_data_files(job: &Value) -> Vec<(String, PathBuf)> {
+/// Un fichero o carpeta de datos local que se sube a un servidor (a `data/<dir>/`) y la ruta con la que lo lee allí el motor.
+pub struct Upload {
+    pub key: String,
+    pub local: PathBuf,
+    /// Carpeta de destino dentro de `data/` (vacía: directamente en `data/`). La evaluación va a `eval`, para que
+    /// carpetas o ficheros con el mismo nombre que los de entrenamiento no se mezclen en el servidor.
+    pub dir: String,
+    pub remote: String,
+}
+
+/// Lo que hay que subir de los datos del trabajo (los del Hub los baja el servidor). En OCR, un fichero que nombra
+/// imágenes se sube con su carpeta, porque las rutas de las imágenes son relativas a ella.
+pub fn uploads(job: &Value) -> Vec<Upload> {
     let data = &job["data"];
     if data["source"].as_str() == Some("hub") {
         return vec![];
     }
-    ["train", "eval"]
-        .iter()
-        .filter_map(|key| data[*key].as_str().filter(|s| !s.is_empty()).map(|s| (key.to_string(), PathBuf::from(s))))
-        .filter(|(_, path)| path.is_absolute())
-        .collect()
-}
-
-/// `job.json` con las rutas de datos cambiadas a `data/<nombre>` (como quedan en el servidor).
-pub fn remote_job(job: &Value) -> Value {
-    let mut out = job.clone();
-    for (key, path) in local_data_files(job) {
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| key.clone());
-        out["data"][key.as_str()] = json!(format!("data/{name}"));
+    let ocr = job["task"].as_str() == Some("ocr");
+    let mut out: Vec<Upload> = vec![];
+    for key in ["train", "eval"] {
+        let Some(text) = data[key].as_str().filter(|s| !s.is_empty()) else { continue };
+        let path = PathBuf::from(text);
+        if !path.is_absolute() {
+            continue;
+        }
+        let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| key.to_string());
+        let parent = path.parent().filter(|p| ocr && !path.is_dir() && crate::files::ext(&path) != "parquet" && p.file_name().is_some());
+        let (local, tail) = match parent {
+            Some(parent) => (parent.to_path_buf(), format!("{}/{}", name(parent), name(&path))),
+            None => (path.clone(), name(&path)),
+        };
+        // la misma carpeta que ya se sube para el entrenamiento: se aprovecha (se sube una sola vez)
+        let dir = match out.iter().find(|u| u.local == local) {
+            Some(first) => first.dir.clone(),
+            None if key == "eval" => "eval".to_string(),
+            None => String::new(),
+        };
+        let remote = if dir.is_empty() { format!("data/{tail}") } else { format!("data/{dir}/{tail}") };
+        out.push(Upload { key: key.into(), local, dir, remote });
     }
     out
+}
+
+/// `job.json` con las rutas de datos cambiadas a las del servidor (`data/<nombre>`).
+pub fn remote_job(job: &Value) -> Value {
+    let mut out = job.clone();
+    for upload in uploads(job) {
+        out["data"][upload.key.as_str()] = json!(upload.remote);
+    }
+    out
+}
+
+/// ¿Es una ruta que en el servidor no puede resolverse dentro de lo subido? Absoluta (también de Windows, con
+/// unidad o `\\servidor`) o que sube con `..`. Las barras invertidas de rutas relativas no importan: el motor las
+/// normaliza.
+fn escapes_folder(text: &str) -> bool {
+    let normal = text.trim().replace('\\', "/");
+    let bytes = normal.as_bytes();
+    let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    normal.starts_with('/') || drive || normal.split('/').any(|part| part == "..")
+}
+
+/// Los valores de la columna de imágenes de un fichero de OCR (jsonl, json, csv o tsv). `column`: la elegida en
+/// `data.columns.image`; si no, los alias de `files::IMAGE_COLUMNS`.
+fn image_values(path: &std::path::Path, column: Option<&str>) -> Vec<String> {
+    let pick = |object: &serde_json::Map<String, Value>| -> Option<String> {
+        let value = match column.filter(|c| !c.is_empty()) {
+            Some(name) => object.get(name),
+            None => crate::files::column(object, &crate::files::IMAGE_COLUMNS, None).map(|(_, v)| v),
+        }?;
+        value.as_str().or_else(|| value.get("path").and_then(|p| p.as_str())).map(String::from)
+    };
+    let mut out = vec![];
+    match crate::files::ext(path).as_str() {
+        "jsonl" => {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                if let Some(object) = serde_json::from_str::<Value>(line).ok().as_ref().and_then(|v| v.as_object()) {
+                    out.extend(pick(object));
+                }
+            }
+        }
+        "json" => {
+            let value: Value = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+            let list = match value {
+                Value::Array(items) => items,
+                Value::Object(object) => object.values().find_map(|v| v.as_array().cloned()).unwrap_or_default(),
+                _ => vec![],
+            };
+            for item in &list {
+                if let Some(object) = item.as_object() {
+                    out.extend(pick(object));
+                }
+            }
+        }
+        kind @ ("csv" | "tsv") => {
+            let delimiter = if kind == "tsv" { b'\t' } else { b',' };
+            let Ok(mut reader) = csv::ReaderBuilder::new().delimiter(delimiter).flexible(true).from_path(path) else { return out };
+            let headers: Vec<String> = reader.headers().map(|h| h.iter().map(String::from).collect()).unwrap_or_default();
+            for record in reader.records().flatten() {
+                let object: serde_json::Map<String, Value> = headers.iter().zip(record.iter()).map(|(k, v)| (k.clone(), json!(v))).collect();
+                out.extend(pick(&object));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Antes de lanzar un entrenamiento de OCR en un servidor: las imágenes que nombra el fichero de datos tienen que
+/// estar dentro de su carpeta y con ruta relativa (solo se sube esa carpeta); si no, el servidor no las encontraría y
+/// la máquina alquilada se pagaría para nada.
+pub fn check_remote_images(job: &Value) -> Res<()> {
+    if job["task"].as_str() != Some("ocr") || job["data"]["source"].as_str() == Some("hub") {
+        return Ok(());
+    }
+    let column = job["data"]["columns"]["image"].as_str();
+    let mut errors = vec![];
+    for key in ["train", "eval"] {
+        let Some(text) = job["data"][key].as_str().filter(|s| !s.is_empty()) else { continue };
+        let path = PathBuf::from(text);
+        let file = if path.is_dir() {
+            match crate::files::metadata_file(&path) {
+                Some(file) => file,
+                None => continue,
+            }
+        } else {
+            path.clone()
+        };
+        let bad: Vec<String> = image_values(&file, column).into_iter().filter(|v| escapes_folder(v)).collect();
+        if !bad.is_empty() {
+            let shown: Vec<String> = bad.iter().take(3).map(|v| format!("«{v}»")).collect();
+            errors.push(format!("{} ({} de ellas, por ejemplo {})", file.display(), bad.len(), shown.join(", ")));
+        }
+    }
+    if errors.is_empty() {
+        return Ok(());
+    }
+    Err(format!("Estas imágenes quedan fuera de la carpeta de los datos o tienen ruta absoluta, y a un servidor solo se sube esa carpeta: {}. \
+                 Pon las imágenes dentro de la carpeta del fichero y usa rutas relativas.", errors.join("; ")))
 }
 
 #[cfg(test)]
@@ -396,12 +524,22 @@ mod tests {
     fn data_paths_are_rewritten_for_the_server() {
         let absolute = if cfg!(windows) { r"C:\datos\chat.jsonl" } else { "/home/yo/datos/chat.jsonl" };
         let job = json!({"data": {"source": "local", "train": absolute, "eval": ""}});
-        let files = local_data_files(&job);
+        let files = uploads(&job);
         assert_eq!(files.len(), 1);
         assert_eq!(remote_job(&job)["data"]["train"], "data/chat.jsonl");
         let hub = json!({"data": {"source": "hub", "train": "org/datos"}});
-        assert!(local_data_files(&hub).is_empty());
+        assert!(uploads(&hub).is_empty());
         assert_eq!(remote_job(&hub)["data"]["train"], "org/datos");
+        // OCR: el fichero que nombra las imágenes viaja con su carpeta
+        let ocr_file = if cfg!(windows) { r"C:\datos\facturas\etiquetas.jsonl" } else { "/home/yo/datos/facturas/etiquetas.jsonl" };
+        let ocr = json!({"task": "ocr", "data": {"source": "local", "train": ocr_file, "eval": ""}});
+        let plan = uploads(&ocr);
+        assert!(plan[0].local.ends_with("facturas"));
+        assert_eq!(remote_job(&ocr)["data"]["train"], "data/facturas/etiquetas.jsonl");
+        // un repositorio de GitHub o GitLab bajado es una carpeta local más
+        let repo = if cfg!(windows) { r"C:\app\repos\github\org__proyecto" } else { "/app/repos/github/org__proyecto" };
+        let git = json!({"task": "cpt", "data": {"source": "git", "train": repo, "eval": ""}});
+        assert_eq!(remote_job(&git)["data"]["train"], "data/org__proyecto");
     }
 
     #[test]
@@ -410,5 +548,51 @@ mod tests {
         assert!(matches!(target, Target::Runpod { .. }));
         let target: Target = serde_json::from_value(json!({"kind": "ssh", "host": "gpu.example.com", "port": 22, "user": "root", "key": null})).unwrap();
         assert!(matches!(target, Target::Ssh { port: 22, .. }));
+    }
+
+    #[test]
+    fn train_and_eval_with_the_same_name_do_not_merge() {
+        let (a, b) = if cfg!(windows) { (r"C:\proyectoA\data\train.jsonl", r"E:\validacion\data\eval.jsonl") } else { ("/a/data/train.jsonl", "/b/data/eval.jsonl") };
+        let job = json!({"task": "ocr", "data": {"source": "local", "train": a, "eval": b}});
+        let plan = uploads(&job);
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].dir, "");
+        assert_eq!(plan[1].dir, "eval");
+        let remote = remote_job(&job);
+        assert_eq!(remote["data"]["train"], "data/data/train.jsonl");
+        assert_eq!(remote["data"]["eval"], "data/eval/data/eval.jsonl");
+        // evaluación en la misma carpeta que el entrenamiento: una sola subida, y la ruta apunta a esa copia
+        let same = if cfg!(windows) { (r"C:\d\datos\train.jsonl", r"C:\d\datos\eval.jsonl") } else { ("/d/datos/train.jsonl", "/d/datos/eval.jsonl") };
+        let job = json!({"task": "ocr", "data": {"source": "local", "train": same.0, "eval": same.1}});
+        assert_eq!(remote_job(&job)["data"]["eval"], "data/datos/eval.jsonl");
+        // ficheros de otras tareas con el mismo nombre
+        let (c, d) = if cfg!(windows) { (r"C:\a\x.jsonl", r"E:\b\x.jsonl") } else { ("/a/x.jsonl", "/b/x.jsonl") };
+        let job = json!({"task": "sft", "data": {"source": "local", "train": c, "eval": d}});
+        let remote = remote_job(&job);
+        assert_eq!(remote["data"]["train"], "data/x.jsonl");
+        assert_eq!(remote["data"]["eval"], "data/eval/x.jsonl");
+    }
+
+    #[test]
+    fn images_outside_the_folder_are_refused_before_renting() {
+        let dir = std::env::temp_dir().join(format!("kervyn-ocr-check-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("etiquetas.jsonl");
+        let job = |path: &std::path::Path, columns: Value| json!({"task": "ocr", "data": {"source": "local", "train": path.to_string_lossy(), "eval": "", "columns": columns}});
+        // rutas relativas, también con barras invertidas de Windows: valen
+        std::fs::write(&file, "{\"image\": \"recortes\\\\001.png\", \"text\": \"a\"}\n{\"image\": \"b/002.png\", \"text\": \"b\"}\n").unwrap();
+        assert!(check_remote_images(&job(&file, json!({}))).is_ok());
+        std::fs::write(&file, "{\"image\": \"ok.png\", \"text\": \"a\"}\n{\"image\": \"../fuera/002.png\", \"text\": \"b\"}\n{\"image\": \"C:\\\\scans\\\\3.png\", \"text\": \"c\"}\n").unwrap();
+        let message = check_remote_images(&job(&file, json!({}))).unwrap_err();
+        assert!(message.contains("../fuera/002.png") && message.contains("2 de ellas"), "{message}");
+        // CSV con la columna elegida a mano
+        let csv = dir.join("etiquetas.csv");
+        std::fs::write(&csv, "scan,texto\n/home/yo/a.png,a\n").unwrap();
+        assert!(check_remote_images(&job(&csv, json!({}))).is_ok()); // sin columna reconocida no hay nada que mirar
+        assert!(check_remote_images(&job(&csv, json!({"image": "scan"}))).is_err());
+        // en otras tareas no se mira
+        let sft = json!({"task": "sft", "data": {"source": "local", "train": file.to_string_lossy()}});
+        assert!(check_remote_images(&sft).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

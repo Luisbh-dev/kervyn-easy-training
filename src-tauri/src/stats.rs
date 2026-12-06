@@ -2,16 +2,20 @@
 //! aproximada en tokens (caracteres / 3,6, lo habitual en español e inglés con los tokenizadores actuales), cuántas
 //! filas pasan de cada longitud máxima, conversaciones sin respuesta y reparto de etiquetas. Lee como mucho 512 MB o
 //! dos millones de filas; con más, la revisión es de una muestra.
+//!
+//! En OCR, cada ejemplo es una imagen con su texto: se cuentan las imágenes, las que no tienen texto y las que no
+//! están donde dice el fichero; los tokens son los del texto.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::files::{column, ext, image_files, image_path, metadata_file, sidecar_text, text_files, IMAGE_COLUMNS, TEXT_COLUMNS};
 use crate::util::{err, Res};
 
 pub const CHARS_PER_TOKEN: f64 = 3.6;
@@ -49,11 +53,19 @@ pub struct DataStats {
     pub labels: Vec<(String, u64)>,
     pub label_kinds: u64,
     pub note: Option<String>,
+    /// OCR: imágenes encontradas y filas cuya imagen no existe (en `empty` van las que no tienen texto).
+    pub images: u64,
+    pub missing_images: u64,
 }
 
 #[derive(Default)]
 struct Acc {
     classification: bool,
+    /// OCR: carpeta desde la que se leen las rutas relativas de las imágenes.
+    ocr_root: Option<PathBuf>,
+    /// OCR: las columnas de imagen y de texto que eligió el usuario (si no, se buscan por nombre).
+    ocr_image_col: Option<String>,
+    ocr_text_col: Option<String>,
     tokens: Vec<u32>,
     seen: HashSet<u64>,
     labels: HashMap<String, u64>,
@@ -97,10 +109,41 @@ impl Acc {
         self.push(trimmed.chars().count(), digest(trimmed));
     }
 
+    /// Un ejemplo de OCR: la imagen (¿existe?) y su texto.
+    fn image_row(&mut self, image: Option<&Value>, text: &str) {
+        self.out.images += 1;
+        if let (Some(value), Some(root)) = (image, self.ocr_root.as_deref()) {
+            if image_path(value, root).is_some_and(|path| !path.is_file()) {
+                self.out.missing_images += 1;
+            }
+        } else if image.is_none() {
+            self.out.missing_images += 1;
+        }
+        let trimmed = text.trim();
+        self.push(trimmed.chars().count(), digest((trimmed, image.map(|v| v.to_string()))));
+    }
+
     fn row(&mut self, row: &Value) {
         let Some(object) = row.as_object() else {
             return self.push(chars(row), digest(row.to_string()));
         };
+        if self.ocr_root.is_some() {
+            let image = match &self.ocr_image_col {
+                Some(key) => object.get_key_value(key),
+                None => column(object, &IMAGE_COLUMNS, None),
+            };
+            let skip = image.map(|(key, _)| key.as_str());
+            let text = match &self.ocr_text_col {
+                Some(key) => object.get_key_value(key).filter(|(k, _)| Some(k.as_str()) != skip),
+                None => column(object, &TEXT_COLUMNS, skip),
+            };
+            let text = text.map(|(_, value)| match value {
+                Value::String(s) => s.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            });
+            return self.image_row(image.map(|(_, value)| value), &text.unwrap_or_default());
+        }
         if let Some(turns) = MESSAGES.iter().find_map(|key| object.get(*key).and_then(|v| v.as_array())) {
             self.conversation(turns, row);
             return;
@@ -165,12 +208,38 @@ impl Acc {
     }
 }
 
-pub fn scan(path_text: &str, task: &str) -> Res<DataStats> {
+/// Revisa `path_text` para la tarea `task`. `extensions`: qué ficheros de una carpeta son documentos (las de un
+/// repositorio; vacío = `.txt` y `.md`). `columns`: las columnas que eligió el usuario (`image`, `text`); en OCR se usan
+/// en lugar de buscarlas por nombre.
+pub fn scan(path_text: &str, task: &str, extensions: Option<&[String]>, columns: Option<&HashMap<String, String>>) -> Res<DataStats> {
     let path = Path::new(path_text);
+    let ocr = task == "ocr";
     let mut acc = Acc { classification: task == "classification", ..Default::default() };
+    if ocr {
+        acc.ocr_root = Some(if path.is_dir() { path.to_path_buf() } else { path.parent().map(Path::to_path_buf).unwrap_or_default() });
+        let mapped = |role: &str| columns.and_then(|c| c.get(role)).map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+        acc.ocr_image_col = mapped("image");
+        acc.ocr_text_col = mapped("text");
+    }
+    if ocr && path.is_dir() {
+        if let Some(meta) = metadata_file(path) {
+            return scan(&meta.to_string_lossy(), task, None, columns);
+        }
+        // Cada imagen con su texto al lado; las que no lo tienen cuentan como vacías (no se usan).
+        let mut complete = true;
+        for image in image_files(path) {
+            if acc.full() {
+                complete = false;
+                break;
+            }
+            let text = sidecar_text(&image).unwrap_or_default();
+            let name = Value::String(image.to_string_lossy().to_string());
+            acc.image_row(Some(&name), &text);
+        }
+        return Ok(acc.finish(complete));
+    }
     if path.is_dir() {
-        let mut files: Vec<_> = walk(path).into_iter().filter(|p| matches!(ext(p).as_str(), "txt" | "md")).collect();
-        files.sort();
+        let files = text_files(path, extensions);
         let mut read = 0u64;
         let mut complete = true;
         for file in files {
@@ -265,25 +334,6 @@ pub fn scan(path_text: &str, task: &str) -> Res<DataStats> {
     Ok(acc.finish(complete))
 }
 
-fn ext(path: &Path) -> String {
-    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
-}
-
-fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
-    let mut out = vec![];
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                out.extend(walk(&path));
-            } else {
-                out.push(path);
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,7 +351,7 @@ mod tests {
         let reply = r#"{"messages": [{"role": "user", "content": "hola"}, {"role": "assistant", "content": "¿Qué tal? Dime en qué te ayudo."}]}"#;
         let silent = r#"{"messages": [{"role": "user", "content": "¿hay alguien?"}]}"#;
         let body = format!("{reply}\n{reply}\n{silent}\nesto no es json\n\n");
-        let stats = scan(temp("chat.jsonl", &body).to_str().unwrap(), "sft").unwrap();
+        let stats = scan(temp("chat.jsonl", &body).to_str().unwrap(), "sft", None, None).unwrap();
         assert_eq!((stats.rows, stats.duplicates, stats.invalid, stats.no_reply, stats.conversations), (3, 1, 1, 1, 3));
         assert!(stats.complete);
         assert!(stats.tokens_max > 0 && stats.tokens_p95 <= stats.tokens_max);
@@ -313,7 +363,7 @@ mod tests {
     fn labels_lengths_and_empty_rows() {
         let long = "palabra ".repeat(100);
         let body = format!("text,label\nbien,bueno\nmal,malo\nregular,bueno\n,malo\n\"{long}\",bueno\n");
-        let stats = scan(temp("clases.csv", &body).to_str().unwrap(), "classification").unwrap();
+        let stats = scan(temp("clases.csv", &body).to_str().unwrap(), "classification", None, None).unwrap();
         assert_eq!(stats.rows, 5);
         assert_eq!(stats.empty, 1);
         assert_eq!(stats.label_kinds, 2);
@@ -321,8 +371,47 @@ mod tests {
         // 800 caracteres ≈ 223 tokens: pasa de 128 pero no de 256
         let over = |length: u32| stats.over.iter().find(|(l, _)| *l == length).unwrap().1;
         assert_eq!((over(128), over(256)), (1, 0));
-        let text = scan(temp("corpus.txt", "uno\n\ndos dos\n\n\n\ntres").to_str().unwrap(), "cpt").unwrap();
+        let text = scan(temp("corpus.txt", "uno\n\ndos dos\n\n\n\ntres").to_str().unwrap(), "cpt", None, None).unwrap();
         assert_eq!(text.rows, 3);
         assert_eq!(text.labels.len(), 0);
+    }
+
+    #[test]
+    fn ocr_images_without_text_or_missing_are_counted() {
+        let dir = std::env::temp_dir().join(format!("ket-stats-ocr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.png"), b"png").unwrap();
+        std::fs::write(dir.join("a.txt"), "Linea uno del documento").unwrap();
+        std::fs::write(dir.join("b.png"), b"png").unwrap();
+        let folder = scan(dir.to_str().unwrap(), "ocr", None, None).unwrap();
+        assert_eq!((folder.rows, folder.images, folder.empty, folder.missing_images), (2, 2, 1, 0));
+        std::fs::write(dir.join("datos.jsonl"), "{\"image\": \"a.png\", \"text\": \"uno\"}\n{\"image\": \"falta.png\", \"text\": \"dos\"}\n").unwrap();
+        let file = scan(dir.join("datos.jsonl").to_str().unwrap(), "ocr", None, None).unwrap();
+        assert_eq!((file.rows, file.missing_images, file.empty), (2, 1, 0));
+        assert_eq!(file.tokens_max, 1); // solo cuenta el texto, no la ruta de la imagen
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ocr_uses_the_column_mapping_of_the_user() {
+        let dir = std::env::temp_dir().join(format!("ket-stats-map-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.png"), b"png").unwrap();
+        let file = dir.join("mapa.jsonl");
+        std::fs::write(&file, "{\"img_path\": \"a.png\", \"transcript\": \"hola mundo\"}
+{\"img_path\": \"falta.png\", \"transcript\": \"\"}
+").unwrap();
+        // sin el mapa, ninguna columna se reconoce: todo cuenta como imagen que falta
+        let blind = scan(file.to_str().unwrap(), "ocr", None, None).unwrap();
+        assert_eq!((blind.missing_images, blind.empty), (2, 2));
+        let columns: HashMap<String, String> = [("image", "img_path"), ("text", "transcript")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let mapped = scan(file.to_str().unwrap(), "ocr", None, Some(&columns)).unwrap();
+        assert_eq!((mapped.rows, mapped.missing_images, mapped.empty), (2, 1, 1));
+        assert!(mapped.tokens_max > 0);
+        // también a través de un metadata.jsonl dentro de una carpeta
+        std::fs::rename(&file, dir.join("metadata.jsonl")).unwrap();
+        let folder = scan(dir.to_str().unwrap(), "ocr", None, Some(&columns)).unwrap();
+        assert_eq!((folder.rows, folder.missing_images), (2, 1));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

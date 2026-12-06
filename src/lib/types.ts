@@ -1,6 +1,6 @@
 // Tipos compartidos con el núcleo (src-tauri) y con el motor (engine/ket).
 
-export type Task = "sft" | "cpt" | "embeddings" | "reranker" | "classification";
+export type Task = "sft" | "cpt" | "embeddings" | "reranker" | "classification" | "ocr";
 export type Method = "lora" | "qlora" | "full";
 
 export interface Gpu {
@@ -65,6 +65,45 @@ export interface FilePreview {
   rows: Record<string, unknown>[];
   total_rows: number | null;
   note: string | null;
+  /** OCR: las primeras imágenes con su texto (`src`: la imagen en una URL data:, si no pesa mucho). */
+  images?: { name: string; text: string; src: string | null }[];
+}
+
+/** Repositorio de GitHub o GitLab (de la lista de los tuyos o de la dirección de uno). */
+export interface GitRepo {
+  id: string;
+  description: string | null;
+  private: boolean;
+  default_branch: string | null;
+  updated: string | null;
+  url: string;
+}
+
+/** Una rama bajada a la carpeta de la aplicación y lo que hay dentro. */
+export interface GitFetched {
+  path: string;
+  provider: "github" | "gitlab";
+  repo: string;
+  branch: string;
+  commit: string | null;
+  files: number;
+  size_mb: number;
+  data_files: string[];
+  image_folders: [string, number][];
+  extensions: [string, number][];
+  /** Ficheros que son punteros de Git LFS (el archivo del repositorio no trae su contenido). */
+  lfs_pointers: number;
+}
+
+/** De dónde salen unos datos bajados de un repositorio (para recordarlo en el trabajo y al repetirlo). */
+export interface GitOrigin {
+  provider: "github" | "gitlab";
+  host: string | null;
+  repo: string;
+  branch: string;
+  commit: string | null;
+  /** Lo que se usa: «.» (todo el repositorio como textos), un fichero de datos o una carpeta de imágenes. */
+  path: string;
 }
 
 export type Target =
@@ -170,6 +209,17 @@ export interface TrainConfig {
   embed_loss: string;
   mini_batch_size: number;
   matryoshka_dims: string;
+  // OCR
+  /** Qué hay en cada imagen si los datos no lo dicen: auto (se deduce del texto), text, table o formula. */
+  ocr_task: "auto" | "text" | "table" | "formula";
+  /** Instrucción que acompaña a la imagen en los modelos de chat (vacío = «Transcribe el texto de la imagen.»). */
+  ocr_prompt: string;
+  /** Degradación leve de documento al entrenar (Kervyn OCR). */
+  ocr_augment: boolean;
+  /** Ejemplos de evaluación que se leen antes y después para medir el error por carácter. */
+  ocr_eval_samples: number;
+  /** Lado mayor de las imágenes en los modelos de chat (las grandes dan miles de tokens). */
+  ocr_max_side: number;
 }
 
 export interface LoraConfig {
@@ -186,7 +236,8 @@ export interface LoraConfig {
 }
 
 export interface DataSpec {
-  source: "local" | "hub";
+  /** `git`: un repositorio de GitHub o GitLab bajado a una carpeta de la aplicación (para el motor, datos locales). */
+  source: "local" | "hub" | "git";
   train: string;
   eval: string;
   config: string;
@@ -197,6 +248,9 @@ export interface DataSpec {
   max_rows: number | null;
   eval_split: string;
   system_prompt: string;
+  /** Qué ficheros de una carpeta son documentos (un repositorio: código y documentación). Vacío = .txt y .md. */
+  extensions: string[];
+  repo: GitOrigin | null;
 }
 
 export interface Draft {
@@ -248,4 +302,7 @@ export interface DataStats {
   labels: [string, number][];
   label_kinds: number;
   note: string | null;
+  /** OCR: imágenes encontradas y filas cuya imagen no existe (las que no tienen texto van en `empty`). */
+  images?: number;
+  missing_images?: number;
 }

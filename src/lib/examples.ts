@@ -13,6 +13,8 @@ export interface ExampleDataset {
   /** Para ir rápido en una primera prueba: se usan como mucho estas filas (se puede quitar). */
   maxRows: number | null;
   about: [string, string];
+  /** OCR: qué hay en las imágenes, si el texto no lo dice (fórmulas en LaTeX sin $$). */
+  ocrTask?: "text" | "table" | "formula";
 }
 
 export const EXAMPLES: Partial<Record<Task, ExampleDataset[]>> = {
@@ -37,5 +39,12 @@ export const EXAMPLES: Partial<Record<Task, ExampleDataset[]>> = {
       about: ["Peticiones a un asistente y su intención (unas 60 clases)", "Requests to an assistant and their intent (about 60 classes)"] },
     { id: "stanfordnlp/imdb", config: "plain_text", split: "train", lang: "en", rows: 25_000, maxRows: 5000,
       about: ["Reseñas de cine positivas o negativas", "Positive or negative film reviews"] },
+  ],
+  ocr: [
+    { id: "linxy/LaTeX_OCR", config: "default", split: "train", lang: "en", rows: 76_318, maxRows: 3000, ocrTask: "formula",
+      about: ["Fórmulas impresas y su LaTeX", "Printed formulas and their LaTeX"] },
+    { id: "Teklia/IAM-line", config: "", split: "train", lang: "en", rows: 6482, maxRows: null,
+      about: ["Líneas manuscritas en inglés (Kervyn OCR no lee manuscrito: para modelos de chat con imagen o TrOCR)",
+        "Handwritten English lines (Kervyn OCR doesn't read handwriting: for vision chat models or TrOCR)"] },
   ],
 };

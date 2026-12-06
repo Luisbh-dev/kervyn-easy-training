@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Copy, ExternalLink, KeyRound } from "lucide-react";
-import { api, openExternal } from "../lib/api";
+import { api, openExternal, type GitProvider } from "../lib/api";
 import { useT, type Key } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import { Badge, Field, Notice, Panel, Segmented } from "../components/ui";
@@ -11,25 +11,67 @@ const KEYS: { name: string; label: Key; help?: Key; url: string }[] = [
   { name: "vast_api_key", label: "set.vast", url: "https://cloud.vast.ai/manage-keys/" },
 ];
 
+type SecretStatus = Record<string, { set: boolean; masked?: string; error?: string }>;
+
+// Una clave guardada en el llavero: campo, guardar, quitar y enlace para crearla.
+function KeyField({ name, label, help, url, status, onChange, onError }: {
+  name: string; label: ReactNode; help?: string; url: string;
+  status?: SecretStatus[string]; onChange: () => void; onError: (e: string) => void;
+}) {
+  const t = useT();
+  const [value, setValue] = useState("");
+  const save = async () => {
+    try {
+      await api.secretSet(name, value);
+      setValue("");
+      onChange();
+    } catch (e) {
+      onError(String(e));
+    }
+  };
+  return (
+    <Field label={<span className="row">{label} {status?.set && <Badge tone="ok">{t("set.saved")} · {status.masked}</Badge>}</span>} help={help}>
+      <div className="row">
+        <input className="input mono" type="password" autoComplete="off" value={value} placeholder={status?.set ? "••••••••" : ""}
+          onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && value && save()} />
+        <button className="btn primary" disabled={!value} onClick={save}>{t("set.save")}</button>
+        {status?.set && <button className="btn" onClick={() => api.secretDelete(name).then(onChange).catch((e) => onError(String(e)))}>{t("set.remove")}</button>}
+        <button className="btn ghost" title={url} onClick={() => openExternal(url)}><ExternalLink size={14} /></button>
+      </div>
+    </Field>
+  );
+}
+
 export function Settings() {
   const t = useT();
-  const { theme, setTheme, lang, setLang, mode, setMode } = useStore();
-  const [status, setStatus] = useState<Record<string, { set: boolean; masked?: string; error?: string }>>({});
-  const [values, setValues] = useState<Record<string, string>>({});
+  const { theme, setTheme, lang, setLang, mode, setMode, gitlabHost, setGitlabHost } = useStore();
+  const [status, setStatus] = useState<SecretStatus>({});
+  const [hostDraft, setHostDraft] = useState(gitlabHost);
+  const [testing, setTesting] = useState<GitProvider | null>(null);
+  const [tests, setTests] = useState<Partial<Record<GitProvider, { who?: string; error?: string }>>>({});
   const [publicKey, setPublicKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = () => api.secretsStatus().then(setStatus).catch((e) => setError(String(e)));
   useEffect(() => { refresh(); }, []);
 
-  const save = async (name: string) => {
-    setError(null);
+  // Dirección del servidor de GitLab con https:// aunque el usuario escriba solo el nombre.
+  const typedHost = gitlabHost.trim();
+  const gitlabUrl = (typedHost ? (/^https?:\/\//i.test(typedHost) ? typedHost : `https://${typedHost}`) : "https://gitlab.com").replace(/\/+$/, "");
+  const commitHost = () => {
+    if (hostDraft.trim() !== gitlabHost) { setGitlabHost(hostDraft); setTests((x) => ({ ...x, gitlab: undefined })); }
+  };
+
+  const test = async (provider: GitProvider) => {
+    setTesting(provider);
+    setTests((x) => ({ ...x, [provider]: undefined }));
     try {
-      await api.secretSet(name, values[name] ?? "");
-      setValues((v) => ({ ...v, [name]: "" }));
-      refresh();
+      const who = await api.gitWhoami(provider, provider === "gitlab" ? gitlabHost : null);
+      setTests((x) => ({ ...x, [provider]: { who } }));
     } catch (e) {
-      setError(String(e));
+      setTests((x) => ({ ...x, [provider]: { error: String(e) } }));
+    } finally {
+      setTesting(null);
     }
   };
 
@@ -40,16 +82,28 @@ export function Settings() {
       <Panel title={t("set.keys")} hint={t("set.keysHelp")}>
         <div className="stack loose">
           {KEYS.map((key) => (
-            <Field key={key.name} label={<span className="row">{t(key.label)} {status[key.name]?.set && <Badge tone="ok">{t("set.saved")} · {status[key.name]?.masked}</Badge>}</span>}
-              help={key.help ? t(key.help) : undefined}>
-              <div className="row">
-                <input className="input mono" type="password" autoComplete="off" value={values[key.name] ?? ""} placeholder={status[key.name]?.set ? "••••••••" : ""}
-                  onChange={(e) => setValues((v) => ({ ...v, [key.name]: e.target.value }))} onKeyDown={(e) => e.key === "Enter" && save(key.name)} />
-                <button className="btn primary" disabled={!values[key.name]} onClick={() => save(key.name)}>{t("set.save")}</button>
-                {status[key.name]?.set && <button className="btn" onClick={() => api.secretDelete(key.name).then(refresh)}>{t("set.remove")}</button>}
-                <button className="btn ghost" title={key.url} onClick={() => openExternal(key.url)}><ExternalLink size={14} /></button>
-              </div>
-            </Field>
+            <KeyField key={key.name} name={key.name} label={t(key.label)} help={key.help ? t(key.help) : undefined} url={key.url}
+              status={status[key.name]} onChange={refresh} onError={setError} />
+          ))}
+        </div>
+      </Panel>
+      <Panel title={t("set.repos")} hint={t("set.reposHelp")}>
+        <div className="stack loose">
+          <KeyField name="github_token" label={t("set.github")} url="https://github.com/settings/personal-access-tokens/new"
+            status={status.github_token} onChange={refresh} onError={setError} />
+          <KeyField name="gitlab_token" label={t("set.gitlab")} url={`${gitlabUrl}/-/user_settings/personal_access_tokens`}
+            status={status.gitlab_token} onChange={refresh} onError={setError} />
+          <Field label={t("set.gitlabHost")} help={t("set.gitlabHostHelp")}>
+            <input className="input mono" value={hostDraft} placeholder="https://gitlab.com" autoComplete="off" spellCheck={false}
+              onChange={(e) => setHostDraft(e.target.value)} onBlur={commitHost} onKeyDown={(e) => e.key === "Enter" && commitHost()} />
+          </Field>
+          {(["github", "gitlab"] as GitProvider[]).filter((p) => status[`${p}_token`]?.set).map((p) => (
+            <div key={p} className="row wrap">
+              <span className="label">{p === "github" ? "GitHub" : "GitLab"}</span>
+              <button className="btn" disabled={testing === p} onClick={() => test(p)}>{t("set.test")}</button>
+              {tests[p]?.who && <Badge tone="ok">{t("set.connected", { who: tests[p]!.who! })}</Badge>}
+              {tests[p]?.error && <Notice tone="danger">{tests[p]!.error}</Notice>}
+            </div>
           ))}
         </div>
       </Panel>

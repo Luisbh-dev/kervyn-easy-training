@@ -1,9 +1,29 @@
 // Valores de partida por tarea y método, y la estimación de memoria de GPU.
 
-import type { DataStats, Draft, LoraConfig, Method, SshEnv, SystemInfo, Target, Task, TrainConfig } from "./types";
+import type { DataStats, Draft, LoraConfig, Method, ModelDetail, SshEnv, SystemInfo, Target, Task, TrainConfig } from "./types";
 
-export const TASKS: Task[] = ["sft", "cpt", "embeddings", "reranker", "classification"];
+export const TASKS: Task[] = ["sft", "cpt", "embeddings", "reranker", "classification", "ocr"];
 export const CAUSAL: Task[] = ["sft", "cpt"];
+
+/** Familia de un modelo de OCR (como en engine/ket/ocr.py): el OCR propio de Kervyn, un codificador–decodificador de
+ *  visión (TrOCR, Donut…) o un modelo de chat con imagen (Qwen2-VL, olmOCR…). */
+export type OcrFamily = "kervyn" | "seq2seq" | "vlm";
+
+export function ocrFamily(model: Pick<ModelDetail, "model_type"> | null | undefined): OcrFamily | null {
+  if (!model) return null;
+  if (model.model_type === "kervyn-ocr") return "kervyn";
+  if (model.model_type === "vision-encoder-decoder") return "seq2seq";
+  return "vlm";
+}
+
+/** ¿Se entrena con adaptador (LoRA, QLoRA)? Los modelos de lenguaje y los OCR de chat con imagen; Kervyn OCR y los
+ *  codificador–decodificador, pequeños, se entrenan enteros. */
+export function usesAdapters(task: Task, model?: Pick<ModelDetail, "model_type"> | null): boolean {
+  if (CAUSAL.includes(task)) return true;
+  if (task !== "ocr") return false;
+  const family = ocrFamily(model);
+  return family === null || family === "vlm";
+}
 
 export function defaultTrain(task: Task, method: Method, params: number | null): TrainConfig {
   const big = (params ?? 1e9) > 3e9;
@@ -23,6 +43,12 @@ export function defaultTrain(task: Task, method: Method, params: number | null):
       return { ...base, epochs: 1, lr: 2e-5, batch_size: 16, grad_accum: 1, max_length: 512, gradient_checkpointing: false, weight_decay: 0.01 };
     case "classification":
       return { ...base, epochs: 3, lr: 3e-5, batch_size: 16, grad_accum: 1, max_length: 256, gradient_checkpointing: false, weight_decay: 0.01 };
+    case "ocr": {
+      // pequeños y enteros (Kervyn OCR, TrOCR): tasa baja, lotes de 8; de chat con imagen: como un modelo de lenguaje
+      const small = (params ?? 1e9) < 6e8;
+      if (method === "full" && small) return { ...base, epochs: 3, lr: 5e-5, batch_size: 8, grad_accum: 2, max_length: 1024, gradient_checkpointing: false, weight_decay: 0.01 };
+      return { ...base, epochs: 3, lr: method === "full" ? 1e-5 : 1e-4, batch_size: method === "full" ? 1 : 2, grad_accum: method === "full" ? 16 : 8, max_length: 1024 };
+    }
   }
 }
 
@@ -31,7 +57,11 @@ export const ADVANCED_TRAIN = {
   optimizer: "auto", adam_beta1: 0.9, adam_beta2: 0.999, adam_epsilon: 1e-8, max_grad_norm: 1, min_lr_ratio: 0.1, lr_cycles: 2,
   save_total_limit: 2, early_stopping: 0, best_at_end: false, neftune: 0, label_smoothing: 0, group_by_length: false, workers: 0,
   attention: "auto", embed_loss: "auto", mini_batch_size: 32, matryoshka_dims: "",
+  ocr_task: "auto", ocr_prompt: "", ocr_augment: true, ocr_eval_samples: 32, ocr_max_side: 1280,
 } as const satisfies Partial<TrainConfig>;
+
+/** Ajustes de ADVANCED_TRAIN que también se ven en el modo sencillo (qué hay en las imágenes, en «Datos»). */
+const VISIBLE_IN_SIMPLE = ["ocr_task"];
 
 export const DEFAULT_LORA: LoraConfig = {
   r: 16, alpha: 32, dropout: 0.05, target_modules: "all-linear", rslora: false, dora: false, bias: "none", modules_to_save: "", quant_type: "nf4", double_quant: true,
@@ -42,19 +72,19 @@ export const SCHEDULERS = ["cosine", "linear", "constant_with_warmup", "constant
 export const EMBED_LOSSES = ["auto", "mnrl", "cached_mnrl", "symmetric_mnrl", "cosent", "angle"];
 
 /** Qué ajustes del modo avanzado se han cambiado (para avisar en el modo sencillo, donde no se ven). */
-export function advancedChanges(draft: Draft, params: number | null): string[] {
+export function advancedChanges(draft: Draft, params: number | null, model?: Pick<ModelDetail, "model_type"> | null): string[] {
   const out: string[] = [];
   const train = draft.train;
   const basic = defaultTrain(draft.task, draft.method, params);
   const advanced = ADVANCED_TRAIN as Record<string, unknown>;
   for (const [key, value] of Object.entries(advanced)) {
-    if ((train as unknown as Record<string, unknown>)[key] !== value) out.push(key);
+    if (!VISIBLE_IN_SIMPLE.includes(key) && (train as unknown as Record<string, unknown>)[key] !== value) out.push(key);
   }
   for (const key of ["lr", "batch_size", "grad_accum", "warmup_ratio", "scheduler", "weight_decay", "gradient_checkpointing", "precision", "seed",
     "max_steps", "eval_steps", "save_steps", "logging_steps"] as const) {
     if (train[key] !== basic[key]) out.push(key);
   }
-  if (CAUSAL.includes(draft.task) && draft.method !== "full") {
+  if (usesAdapters(draft.task, model) && draft.method !== "full") {
     for (const [key, value] of Object.entries(DEFAULT_LORA)) {
       if (key === "alpha" ? draft.lora.alpha !== draft.lora.r * 2 : key !== "r" && (draft.lora as unknown as Record<string, unknown>)[key] !== value) out.push(`lora.${key}`);
     }
@@ -71,7 +101,8 @@ export function resetAdvanced(draft: Draft, params: number | null): Draft {
   const basic = defaultTrain(draft.task, draft.method, params);
   return {
     ...draft,
-    train: { ...basic, epochs: draft.train.epochs, max_length: draft.train.max_length, assistant_only_loss: draft.train.assistant_only_loss },
+    train: { ...basic, epochs: draft.train.epochs, max_length: draft.train.max_length, assistant_only_loss: draft.train.assistant_only_loss,
+      ocr_task: draft.train.ocr_task },
     lora: { ...DEFAULT_LORA, r: draft.lora.r, alpha: draft.lora.r * 2 },
     data: { ...draft.data, system_prompt: "", eval: "", eval_split: "validation", max_rows: draft.data.max_rows },
     model: { ...draft.model, revision: null, trust_remote_code: false },
@@ -81,7 +112,9 @@ export function resetAdvanced(draft: Draft, params: number | null): Draft {
 export type Preset = "fast" | "balanced" | "quality";
 
 export function applyPreset(train: TrainConfig, task: Task, preset: Preset): TrainConfig {
-  const epochs = { fast: 1, balanced: task === "classification" ? 3 : CAUSAL.includes(task) ? 2 : 1, quality: task === "classification" ? 5 : 3 }[preset];
+  // OCR: los conjuntos suelen ser pequeños (cientos de recortes) y aguantan más pasadas
+  const epochs = task === "ocr" ? { fast: 1, balanced: 3, quality: 5 }[preset]
+    : { fast: 1, balanced: task === "classification" ? 3 : CAUSAL.includes(task) ? 2 : 1, quality: task === "classification" ? 5 : 3 }[preset];
   return { ...train, epochs, max_length: preset === "fast" && CAUSAL.includes(task) ? Math.min(train.max_length, 1024) : train.max_length };
 }
 
@@ -94,7 +127,7 @@ export function newDraft(target: Target = { kind: "local" }): Draft {
     lora: { ...DEFAULT_LORA },
     train: defaultTrain("sft", "lora", null),
     data: { source: "local", train: "", eval: "", config: "", split: "train", eval_fraction: 0.05, format: "auto", columns: {}, max_rows: null,
-      eval_split: "validation", system_prompt: "" },
+      eval_split: "validation", system_prompt: "", extensions: [], repo: null },
     output: { merge: false, push_to_hub: null },
     target,
   };
@@ -104,7 +137,7 @@ export function newDraft(target: Target = { kind: "local" }): Draft {
 export function completeDraft(value: Partial<Draft>, target: Target): Draft {
   const base = newDraft(target);
   const task = (value.task ?? base.task) as Task;
-  const method = (value.method ?? (CAUSAL.includes(task) ? "lora" : "full")) as Method;
+  const method = (value.method ?? (usesAdapters(task) ? "lora" : "full")) as Method;
   return {
     ...base, ...value, task, method,
     model: { ...base.model, ...(value.model ?? {}) },
@@ -129,9 +162,10 @@ export function targetFor(env: string, servers: { id: string; host: string; port
   return { kind: "local" };
 }
 
-/** Métodos que tienen sentido para una tarea (los modelos pequeños de embeddings y clasificación se entrenan enteros). */
-export function methodsFor(task: Task): Method[] {
-  return CAUSAL.includes(task) ? ["lora", "qlora", "full"] : ["full"];
+/** Métodos que tienen sentido para una tarea y un modelo (los modelos pequeños de embeddings y clasificación, Kervyn
+ *  OCR y los codificador–decodificador de visión se entrenan enteros). */
+export function methodsFor(task: Task, model?: Pick<ModelDetail, "model_type"> | null): Method[] {
+  return usesAdapters(task, model) ? ["lora", "qlora", "full"] : ["full"];
 }
 
 export interface VramEstimate {
@@ -152,7 +186,7 @@ export function estimateVram(params: number | null, task: Task, method: Method, 
   const P = params;
   const hidden = Math.cbrt((P * 128) / 12);
   const layers = Math.max(2, hidden / 128);
-  const causal = CAUSAL.includes(task);
+  const causal = CAUSAL.includes(task) || task === "ocr"; // un OCR escribe texto: también lleva los logits del vocabulario
   const weights = method === "qlora" ? P * 0.56 + 0.3e9 : P * 2;
   const trainable = method === "full" ? P : Math.max(1e6, P * 0.012 * (loraR / 16));
   const optimizer = trainable * (method === "full" ? 12 : 16);
@@ -175,8 +209,9 @@ export function fit(need: number | null, have: number | null): "ok" | "tight" | 
 }
 
 /** Método recomendado según la memoria disponible. */
-export function recommendMethod(params: number | null, task: Task, train: TrainConfig, memory: number | null): Method {
-  if (!CAUSAL.includes(task)) return "full";
+export function recommendMethod(params: number | null, task: Task, train: TrainConfig, memory: number | null,
+  model?: Pick<ModelDetail, "model_type"> | null): Method {
+  if (!usesAdapters(task, model)) return "full";
   if (!params || !memory) return "lora";
   for (const method of ["lora", "qlora"] as Method[]) {
     const estimate = estimateVram(params, task, method, train);
@@ -203,10 +238,12 @@ export const LENGTH_OPTIONS = [64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384,
 export function suggestLength(stats: DataStats | null, task: Task): number | null {
   if (!stats || !stats.rows || task === "cpt") return null;
   const causal = CAUSAL.includes(task);
-  const need = stats.tokens_p95 * 1.1 + 8;
-  const cap = causal ? 8192 : 512;
+  // OCR: el recuento es una estimación por caracteres que se queda corta con LaTeX o cifras, y el motor descarta (no recorta)
+  // las filas que no caben: más margen y nunca por debajo de 512.
+  const need = stats.tokens_p95 * (task === "ocr" ? 1.5 : 1.1) + 8;
+  const cap = causal ? 8192 : task === "ocr" ? 4096 : 512; // OCR: el texto de un recorte (una página de tabla no pasa de ahí)
   const pick = LENGTH_OPTIONS.find((n) => n >= need) ?? cap;
-  return Math.max(causal ? 256 : 64, Math.min(pick, cap));
+  return Math.max(causal ? 256 : task === "ocr" ? 512 : 64, Math.min(pick, cap));
 }
 
 /** Parte de los ejemplos (0–1) que pasa de `length` tokens y se recortaría. */
@@ -276,7 +313,8 @@ export function estimateTime(draft: Draft, params: number | null, stats: DataSta
   const keep = draft.data.eval ? 1 : 1 - draft.data.eval_fraction;
   let rows = stats.rows * keep;
   if (draft.data.max_rows) rows = Math.min(rows, draft.data.max_rows);
-  const perRow = Math.min(stats.tokens_mean, train.max_length) * (train.group_by_length ? 1.1 : 1.35);
+  // OCR: además del texto, la imagen (unos cientos de tokens visuales por recorte)
+  const perRow = Math.min(stats.tokens_mean, train.max_length) * (train.group_by_length ? 1.1 : 1.35) + (draft.task === "ocr" ? 300 : 0);
   let tokens = draft.task === "cpt" ? stats.tokens_total * keep * (rows / Math.max(1, stats.rows * keep)) : rows * perRow;
   tokens *= train.epochs;
   if (train.max_steps > 0) {

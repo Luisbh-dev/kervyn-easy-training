@@ -11,6 +11,7 @@ export const FORMAT_FIELDS: Record<string, string[]> = {
   triplets: ["anchor", "positive", "negative"],
   scored_pairs: ["anchor", "positive", "label"],
   labeled: ["text", "label"],
+  image_text: ["image", "text", "task?"],
 };
 
 export const FORMATS_FOR: Record<Task, string[]> = {
@@ -19,6 +20,7 @@ export const FORMATS_FOR: Record<Task, string[]> = {
   embeddings: ["pairs", "triplets", "scored_pairs"],
   reranker: ["pairs", "triplets", "scored_pairs"],
   classification: ["labeled"],
+  ocr: ["image_text"],
 };
 
 const ALIASES: Record<string, string[]> = {
@@ -34,6 +36,10 @@ const ALIASES: Record<string, string[]> = {
   positive: ["positive", "pos", "passage", "document", "answer", "sentence2", "text2", "hypothesis", "context", "pasaje"],
   negative: ["negative", "neg", "hard_negative", "negativo"],
   label: ["label", "labels", "score", "relevance", "class", "category", "etiqueta", "target"],
+  image: ["image", "img", "imagen", "image_path", "image_file", "file_name", "filename", "file", "path", "src", "picture"],
+  transcription: ["text", "transcription", "transcripcion", "transcripción", "ground_truth", "gt", "texto", "markdown", "latex", "formula", "ocr",
+    "label", "target", "content", "answer", "caption"],
+  ocr_task: ["task", "kind", "type", "tipo", "tarea"],
 };
 
 function find(columns: string[], role: string, taken: string[] = []): string | undefined {
@@ -76,6 +82,12 @@ export function detect(columns: string[], row: Record<string, unknown> | undefin
     const text = find(columns, "text");
     const label = find(columns, "label");
     if (text && label) return { format: "labeled", mapping: { text, label } };
+  } else if (task === "ocr") {
+    const image = find(columns, "image");
+    const text = find(columns, "transcription", image ? [image] : []);
+    if (!image || !text) return null;
+    const kind = find(columns, "ocr_task", [image, text]);
+    return { format: "image_text", mapping: { image, text, ...(kind ? { task: kind } : {}) } };
   }
   if (columns.length === 1 && typeof row?.[columns[0]] === "string") return { format: "text", mapping: { text: columns[0] } };
   return null;
@@ -92,4 +104,8 @@ export const EXAMPLE: Record<Task, string> = {
   reranker: `{"query": "…", "positive": "pasaje relevante"}   (los negativos se toman de otras filas)
 — o —  {"query": "…", "passage": "…", "label": 1}`,
   classification: `{"text": "El pedido llegó roto", "label": "queja"}`,
+  ocr: `Una carpeta con cada imagen junto a su texto:
+  factura-001.png   factura-001.txt   (o .gt.txt, o .md)
+— o —  un JSONL/CSV junto a las imágenes: {"image": "recortes/001.png", "text": "Total: 128,40 €"}
+Tablas en Markdown o HTML y fórmulas entre $$…$$ (o una columna "task": text, table, formula).`,
 };

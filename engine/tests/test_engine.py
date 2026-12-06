@@ -22,6 +22,9 @@ from ket.data import detect_format, normalize, to_messages  # noqa: E402
 TINY_CAUSAL = "hf-internal-testing/tiny-random-LlamaForCausalLM"
 TINY_ENCODER = "sentence-transformers-testing/stsb-bert-tiny-safetensors"
 TINY_BERT = "hf-internal-testing/tiny-random-BertModel"
+TINY_VLM = "trl-internal-testing/tiny-Qwen2VLForConditionalGeneration"
+TINY_VED = "hf-internal-testing/tiny-random-VisionEncoderDecoderModel-vit-gpt2"
+KERVYN_OCR = "Kervyn-AI/Kervyn-OCR-130M-Preview"
 
 
 def write_jsonl(path: Path, rows: list[dict]) -> Path:
@@ -260,3 +263,203 @@ def test_embedding_losses_matryoshka_and_label_smoothing(tmp_path):
     finally:
         Trainer.__init__ = original
     assert seen["args"].label_smoothing_factor == 0.1 and seen["args"].neftune_noise_alpha is None
+
+
+# ---------------------------------------------------------------------------------------------- OCR
+
+
+def text_image(text: str, path: Path, size: tuple[int, int] = (256, 32), mode: str = "L") -> Path:
+    from PIL import Image, ImageDraw
+
+    image = Image.new(mode, size, 255 if mode == "L" else "white")
+    ImageDraw.Draw(image).text((4, max(2, size[1] // 2 - 6)), text, fill=0 if mode == "L" else "black")
+    image.save(path)
+    return path
+
+
+def ocr_folder(folder: Path, count: int, mode: str = "L", size: tuple[int, int] = (256, 32)) -> Path:
+    """Carpeta de OCR: cada imagen de una línea de texto junto a su transcripción (foto.png + foto.gt.txt)."""
+
+    folder.mkdir(parents=True, exist_ok=True)
+    for i in range(count):
+        text = f"Linea {i} del documento"
+        text_image(text, folder / f"linea-{i:02d}.png", size, mode)
+        (folder / f"linea-{i:02d}.gt.txt").write_text(text + "\n", encoding="utf-8")
+    return folder
+
+
+def tiny_kervyn_ocr(folder: Path) -> Path:
+    """Un Kervyn OCR diminuto con pesos al azar: el código y el tokenizer del de verdad, la arquitectura en pequeño."""
+
+    import shutil
+
+    from huggingface_hub import snapshot_download
+    from safetensors.torch import save_file
+    from tokenizers import Tokenizer
+
+    from ket.ocr import kervyn_modules
+
+    source = Path(snapshot_download(KERVYN_OCR, allow_patterns=["kervyn_ocr/*", "tokenizer.json", "ocr.py"]))
+    shutil.copytree(source, folder)
+    vocab = Tokenizer.from_file(str(folder / "tokenizer.json")).get_vocab_size(with_added_tokens=True)
+    config = {"model_type": "kervyn-ocr", "tied": ["decoder.lm_head.weight"], "tasks": ["text", "table", "formula", "layout"],
+              "ocr_config": {"enc_dim": 32, "enc_layers": 1, "enc_heads": 2, "enc_ffn": 64, "stem_channels": [8, 8, 16], "in_channels": 1,
+                             "merge": 2, "rope_theta": 100.0, "proj_hidden": 64, "decoder_layers": [0],
+                             "decoder": {"vocab_size": vocab, "d_model": 32, "n_layers": 1, "n_heads": 2, "n_kv_heads": 1, "ffn_hidden": 64,
+                                         "max_seq_len": 4096, "rope_theta": 10000.0, "tie_embeddings": True, "dropout": 0.0, "norm_eps": 1e-5}}}
+    (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    mods = kervyn_modules(folder)
+    model = mods.model.KervynOCR(mods.model.OCRConfig(**config["ocr_config"]))
+    save_file({key: value.contiguous() for key, value in model.state_dict().items() if key not in config["tied"]}, str(folder / "model.safetensors"))
+    return folder
+
+
+def test_ocr_data_is_recognised_from_files_and_folders(tmp_path):
+    from ket.data import load_local, prepare
+    from ket.ocr import cer, markdown_rows, row_task, strip_math
+
+    assert detect_format(["file_name", "transcription"], {}, "ocr") == ("image_text", {"image": "file_name", "text": "transcription"})
+    assert detect_format(["image", "text", "task"], {}, "ocr")[1]["task"] == "task"
+    with pytest.raises(ValueError):
+        detect_format(["text"], {"text": "x"}, "ocr")
+    # carpeta con cada imagen junto a su texto (la imagen que no lo tiene no cuenta)
+    folder = ocr_folder(tmp_path / "lineas", 3)
+    text_image("sin texto", folder / "suelta.png")
+    ds = load_local(folder, "ocr")
+    assert len(ds) == 3 and ds[0]["text"] == "Linea 0 del documento" and Path(ds[0]["image"]).is_absolute()
+    # fichero con las rutas de las imágenes relativas a su carpeta
+    write_jsonl(folder / "datos.jsonl", [{"file_name": f"linea-{i:02d}.png", "transcription": f"Linea {i} del documento"} for i in range(3)])
+    train, _, info = prepare({"train": str(folder / "datos.jsonl")}, "ocr")
+    assert info["format"] == "image_text" and Path(train[1]["image"]) == folder / "linea-01.png"
+    assert row_task("| a | b |\n|---|---|\n| 1 | 2 |", None, "auto") == "table" and row_task("$$x^2$$", None, "auto") == "formula"
+    assert row_task("hola", "tabla", "auto") == "table" and row_task("hola", None, "formula") == "formula"
+    assert markdown_rows("| a | b |\n|:--|--:|\n| 1 | 2 |") == [["a", "b"], ["1", "2"]] and markdown_rows("a | b") is None
+    assert strip_math("$$ \\frac{1}{2} $$") == "\\frac{1}{2}"
+    assert cer("hola", "hola") == 0 and abs(cer("hola", "hila") - 0.25) < 1e-9 and cer("", "abc") == 1.0
+
+
+def test_repository_folders_read_code_and_skip_dependencies(tmp_path):
+    from ket.data import load_local
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("print('hola')\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("# Proyecto\n", encoding="utf-8")
+    (tmp_path / "node_modules" / "x").mkdir(parents=True)
+    (tmp_path / "node_modules" / "x" / "index.js").write_text("module.exports = 1\n", encoding="utf-8")
+    (tmp_path / "logo.png").write_bytes(b"\x89PNG")
+    assert sorted(load_local(tmp_path, "cpt", ["py", "md", "js"])["text"]) == ["# Proyecto\n", "print('hola')\n"]
+    assert load_local(tmp_path, "cpt")["text"] == ["# Proyecto\n"]  # sin extensiones: los .txt y .md de siempre
+
+
+def test_kervyn_ocr_fine_tuning_runs_end_to_end(tmp_path):
+    model = tiny_kervyn_ocr(tmp_path / "kervyn-ocr-mini")
+    from ket.ocr import kervyn_modules, kervyn_target, load_kervyn
+
+    mods = kervyn_modules(model)
+    assert kervyn_target("| a | b |\n|---|---|\n| 1 | 2 |", "table", mods) == ("table", "<ched>a<ched>b<nl><fcel>1<fcel>2<nl>")
+    assert kervyn_target("<table><tr><td>x</td></tr></table>", "table", mods) == ("table", "<fcel>x<nl>")
+    assert kervyn_target("$$x^2$$", "formula", mods) == ("formula", "x^2")
+    data = ocr_folder(tmp_path / "datos", 24)
+    text_image("a   b", data / "tabla.png", (128, 64))
+    (data / "tabla.md").write_text("| a | b |\n|---|---|\n| 1 | 2 |", encoding="utf-8")
+    job = {"task": "ocr", "model": {"id": str(model)}, "method": "full", "data": {"train": str(data), "eval_fraction": 0.2},
+           "train": {"epochs": 1, "batch_size": 4, "lr": 1e-3, "max_length": 64, "logging_steps": 1, "save_steps": 2, "ocr_eval_samples": 2}}
+    events = run_train(tmp_path, job)
+    done = events[-1]
+    assert done["kind"] == "model" and done["family"] == "kervyn-ocr" and done["cer_before"] is not None and 0 <= done["cer"] <= 1
+    assert "eval_loss" in done and any(event["type"] == "eval" for event in events)
+    assert next(event for event in events if event["type"] == "data" and "ocr_tasks" in event)["ocr_tasks"]["text"] > 0
+    out = tmp_path / "output" / "model"
+    assert (out / "kervyn_ocr" / "ocr_model.py").exists() and (out / "tokenizer.json").exists() and not (out / "README.md").exists()
+    assert list((tmp_path / "output" / "checkpoints").glob("checkpoint-*/model.safetensors"))  # los pesos atados se guardan una vez
+    reloaded, _, _ = load_kervyn(out, kervyn_modules(out))  # se carga igual que el modelo base
+    assert sum(parameter.numel() for parameter in reloaded.parameters()) > 0
+
+
+def test_vision_language_ocr_with_lora_and_merge(tmp_path):
+    data = ocr_folder(tmp_path / "datos", 24, mode="RGB", size=(64, 64))
+    job = {"task": "ocr", "model": {"id": TINY_VLM}, "method": "lora", "lora": {"r": 4, "alpha": 8}, "output": {"merge": True},
+           "data": {"train": str(data), "eval_fraction": 0.2},
+           "train": {"epochs": 1, "batch_size": 2, "lr": 1e-3, "max_length": 64, "logging_steps": 1, "ocr_eval_samples": 2, "ocr_prompt": "OCR"}}
+    events = run_train(tmp_path, job)
+    done = events[-1]
+    assert done["kind"] == "adapter" and done["family"] == "image-text-to-text" and done["merged_path"].endswith("merged") and "cer" in done
+    assert (tmp_path / "output" / "adapter" / "adapter_config.json").exists() and (tmp_path / "output" / "merged" / "config.json").exists()
+    model = next(event for event in events if event["type"] == "model")
+    assert 0 < model["trainable_params"] < model["params"]
+
+    from ket.ocr import read_file
+
+    assert isinstance(read_file(TINY_VLM, str(data / "linea-00.png"), str(tmp_path / "output" / "adapter"), prompt="OCR"), str)
+
+
+def test_vision_encoder_decoder_ocr_trains_whole(tmp_path):
+    data = ocr_folder(tmp_path / "datos", 12, mode="RGB", size=(64, 32))
+    job = {"task": "ocr", "model": {"id": TINY_VED}, "method": "lora", "data": {"train": str(data)},
+           "train": {"epochs": 1, "batch_size": 4, "lr": 1e-3, "max_length": 32, "logging_steps": 1}}
+    events = run_train(tmp_path, job)
+    assert events[-1]["kind"] == "model" and events[-1]["family"] == "vision-encoder-decoder"
+    assert any(event["type"] == "log" and "enteros" in event["message"] for event in events)
+    assert (tmp_path / "output" / "model" / "config.json").exists()
+
+
+def test_kervyn_ocr_best_at_end_and_groups_batches_by_size(tmp_path):
+    model = tiny_kervyn_ocr(tmp_path / "kervyn-ocr-mini")
+    data = ocr_folder(tmp_path / "datos", 24)
+    text_image("a   b", data / "tabla.png", (256, 96))
+    (data / "tabla.gt.txt").write_text("a b", encoding="utf-8")
+    job = {"task": "ocr", "model": {"id": str(model)}, "method": "full", "data": {"train": str(data), "eval_fraction": 0.2},
+           "train": {"epochs": 1, "batch_size": 4, "lr": 1e-3, "max_length": 64, "logging_steps": 1, "save_steps": 2, "eval_steps": 2,
+                     "best_at_end": True, "ocr_eval_samples": 2}}
+    events = run_train(tmp_path, job)  # antes fallaba al recargar el mejor punto de control
+    assert events[-1]["kind"] == "model" and (tmp_path / "output" / "model" / "model.safetensors").exists()
+
+    from ket.ocr import GroupedSampler
+
+    areas = [100] * 20 + [10000] * 20
+    order = list(GroupedSampler(areas, 4, seed=1))
+    assert sorted(order) == list(range(40))
+    batches = [order[i:i + 4] for i in range(0, 40, 4)]
+    assert all(len({areas[index] for index in batch}) == 1 for batch in batches)  # lienzos del mismo tamaño en cada lote
+
+
+def test_an_unusable_eval_set_is_dropped_with_a_warning(tmp_path):
+    model = tiny_kervyn_ocr(tmp_path / "kervyn-ocr-mini")
+    data = ocr_folder(tmp_path / "datos", 12)
+    write_jsonl(tmp_path / "eval.jsonl", [{"image": "no-existe.png", "text": "texto"}])
+    job = {"task": "ocr", "model": {"id": str(model)}, "method": "full", "data": {"train": str(data), "eval": str(tmp_path / "eval.jsonl")},
+           "train": {"epochs": 1, "batch_size": 4, "lr": 1e-3, "max_length": 64, "logging_steps": 1}}
+    events = run_train(tmp_path, job)
+    assert events[-1]["kind"] == "model"
+    assert any(event["type"] == "log" and "evaluación" in event["message"] for event in events)
+
+
+def test_image_paths_with_backslashes_and_path_objects_and_odd_pixels(tmp_path):
+    from PIL import Image
+
+    from ket.data import prepare
+    from ket.ocr import open_image
+
+    folder = ocr_folder(tmp_path / "datos", 2)
+    (folder / "imgs").mkdir()
+    text_image("x", folder / "imgs" / "a.png")
+    write_jsonl(folder / "datos.jsonl", [{"file_name": "imgs" + chr(92) + "a.png", "transcription": "x"},
+                                         {"file_name": {"path": "linea-00.png"}, "transcription": "y"}])
+    train, _, _ = prepare({"train": str(folder / "datos.jsonl")}, "ocr")
+    for row in train:
+        assert open_image(row["image"]).size[0] > 0
+    assert open_image("imgs" + chr(92) + "a.png", folder).size[0] > 0
+    # foto de móvil (orientación EXIF 6): se endereza
+    photo = Image.new("RGB", (40, 10), "white")
+    exif = Image.Exif()
+    exif[274] = 6
+    photo.save(tmp_path / "foto.jpg", exif=exif)
+    assert open_image(str(tmp_path / "foto.jpg")).size == (10, 40)
+    # gris de 16 bits: la tinta oscura no se vuelve blanca
+    import numpy as np
+
+    scan = np.full((8, 8), 60000, dtype=np.uint16)
+    scan[2:4, 2:4] = 1000
+    Image.fromarray(scan).save(tmp_path / "scan.tiff")
+    values = np.asarray(open_image(str(tmp_path / "scan.tiff")).convert("L"))
+    assert values[2, 2] < 20 and values[0, 0] > 200
