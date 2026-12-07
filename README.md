@@ -12,7 +12,7 @@
 
 ---
 
-<p align="center"><img src="docs/capturas/entrenamiento.png" width="860" alt="Paso de entrenamiento en modo sencillo, con la estimación de memoria de GPU"></p>
+<p align="center"><img src="docs/capturas/entrenamiento.png" width="860" alt="Paso de entrenamiento en modo sencillo, con la memoria de GPU y la duración estimadas"></p>
 
 ## Qué es
 
@@ -82,13 +82,19 @@ JSONL o CSV que nombra cada imagen, o un conjunto de Hugging Face con imágenes.
 HTML y las fórmulas entre `$$`. Antes y después de entrenar se mide el **error por carácter (CER)** en ejemplos de
 evaluación, y al acabar puedes **probarlo** con una imagen o un PDF y comparar lo que leen el modelo base y el ajustado.
 
-| Inicio | Ejecución en vivo (modo oscuro) |
+| Datos de OCR: cada imagen con su texto | Probar el OCR: el modelo base y el ajustado |
 |---|---|
-| <img src="docs/capturas/inicio.png" alt="Inicio: tu máquina y los modelos de Kervyn"> | <img src="docs/capturas/ejecucion-oscuro.png" alt="Ejecución en vivo"> |
-| **Entornos** | **Dónde (modo sencillo: la GPU recomendada)** |
-| <img src="docs/capturas/entornos.png" alt="Entornos: esta máquina, servidores SSH, RunPod y Vast.ai"> | <img src="docs/capturas/donde.png" alt="Elegir dónde entrenar"> |
-| **Entrenamiento en modo avanzado** | |
-| <img src="docs/capturas/entrenamiento-avanzado.png" alt="Todos los ajustes del modo avanzado"> | |
+| <img src="docs/capturas/datos-ocr.png" alt="Datos de OCR de tres fuentes, con cada imagen junto a su texto"> | <img src="docs/capturas/ocr-resultado.png" alt="Error por carácter antes y después, y la misma factura leída por los dos modelos"> |
+
+| Datos: varias fuentes en un mismo entrenamiento | Revisar y lanzar |
+|---|---|
+| <img src="docs/capturas/datos.png" alt="Un fichero propio, un conjunto de Hugging Face y un repositorio de GitHub en el mismo entrenamiento"> | <img src="docs/capturas/revisar.png" alt="Resumen por pasos con «Cambiar», duración y coste estimados"> |
+| **Modelo: qué quieres conseguir** | **Dónde (modo sencillo: la GPU recomendada)** |
+| <img src="docs/capturas/modelo.png" alt="Elegir la tarea y el modelo, con los de Kervyn primero"> | <img src="docs/capturas/donde.png" alt="Elegir dónde entrenar"> |
+| **Inicio** | **Ejecución en vivo (modo oscuro)** |
+| <img src="docs/capturas/inicio.png" alt="Inicio: tu máquina, el motor de entrenamiento y los modelos de Kervyn"> | <img src="docs/capturas/ejecucion-oscuro.png" alt="Ejecución en vivo"> |
+| **Entornos** | **Entrenamiento en modo avanzado** |
+| <img src="docs/capturas/entornos.png" alt="Entornos: esta máquina, servidores SSH, RunPod y Vast.ai"> | <img src="docs/capturas/entrenamiento-avanzado.png" alt="Los ajustes del modo avanzado"> |
 
 ## Seguridad y dinero
 
@@ -234,13 +240,19 @@ JSONL or CSV naming each image, or a Hugging Face dataset with images. Tables ca
 between `$$`. Before and after training the **character error rate (CER)** is measured on evaluation examples, and
 when it finishes you can **try it** with an image or a PDF and compare what the base and the fine-tuned model read.
 
-| Home | Live run (dark mode) |
+| OCR data: each image with its text | Trying the OCR: the base and the fine-tuned model |
 |---|---|
-| <img src="docs/capturas/inicio.png" alt="Home: your machine and Kervyn's models"> | <img src="docs/capturas/ejecucion-oscuro.png" alt="Live run"> |
-| **Environments** | **Where (simple mode: the recommended GPU)** |
-| <img src="docs/capturas/entornos.png" alt="Environments: this machine, SSH servers, RunPod and Vast.ai"> | <img src="docs/capturas/donde.png" alt="Choosing where to train"> |
-| **Training in advanced mode** | |
-| <img src="docs/capturas/entrenamiento-avanzado.png" alt="Every setting of the advanced mode"> | |
+| <img src="docs/capturas/datos-ocr.png" alt="OCR data from three sources, each image next to its text"> | <img src="docs/capturas/ocr-resultado.png" alt="Character error rate before and after, and the same invoice read by both models"> |
+
+| Data: several sources in one training | Review and launch |
+|---|---|
+| <img src="docs/capturas/datos.png" alt="A file of your own, a Hugging Face dataset and a GitHub repository in the same training"> | <img src="docs/capturas/revisar.png" alt="Summary by step with Change, estimated time and cost"> |
+| **Model: what you want to achieve** | **Where (simple mode: the recommended GPU)** |
+| <img src="docs/capturas/modelo.png" alt="Choosing the task and the model, Kervyn's first"> | <img src="docs/capturas/donde.png" alt="Choosing where to train"> |
+| **Home** | **Live run (dark mode)** |
+| <img src="docs/capturas/inicio.png" alt="Home: your machine, the training engine and Kervyn's models"> | <img src="docs/capturas/ejecucion-oscuro.png" alt="Live run"> |
+| **Environments** | **Training in advanced mode** |
+| <img src="docs/capturas/entornos.png" alt="Environments: this machine, SSH servers, RunPod and Vast.ai"> | <img src="docs/capturas/entrenamiento-avanzado.png" alt="The settings of the advanced mode"> |
 
 ### Safety and money
 
