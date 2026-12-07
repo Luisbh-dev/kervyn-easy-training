@@ -86,6 +86,9 @@ export function Environments() {
   };
 
   const gpu = system?.gpus[0];
+  // en un Mac con Intel esta máquina no entrena: ni «Usar» ni «Predeterminado» ni preparar el motor
+  const noLocal = system?.local_training === false;
+  const noLocalText = system?.local_reason === "rosetta" ? t("local.rosetta") : t("local.intelMac");
   return (
     <div className="page fade-in">
       <div className="page-head">
@@ -101,9 +104,10 @@ export function Environments() {
       <Panel className={defaultEnv === "local" ? "feature" : ""} title={<span className="row"><Monitor size={17} />{t("envs.local")}</span>}
         hint={system ? `${system.host} · ${system.os} · ${system.arch}` : undefined}
         actions={<>
-          {!system ? null : !gpu ? <Badge tone="warn">CPU</Badge> : engine?.ready ? <Badge tone="ok">{t("envs.ready")}</Badge> : <Badge tone="warn">{t("envs.engineMissing")}</Badge>}
-          <DefaultButton id="local" />
-          <button className="btn small primary" onClick={() => trainHere("local")}><Rocket size={14} />{t("envs.use")}</button>
+          {!system ? null : noLocal ? <Badge tone="warn">{t("home.engineUnavailable")}</Badge> : !gpu ? <Badge tone="warn">CPU</Badge>
+            : engine?.ready ? <Badge tone="ok">{t("envs.ready")}</Badge> : <Badge tone="warn">{t("envs.engineMissing")}</Badge>}
+          {!noLocal && <DefaultButton id="local" />}
+          {!noLocal && <button className="btn small primary" onClick={() => trainHere("local")}><Rocket size={14} />{t("envs.use")}</button>}
         </>}>
         {!system ? <Spinner /> : (
           <div className="grid two" style={{ alignItems: "start" }}>
@@ -111,8 +115,9 @@ export function Environments() {
               {system.gpus.map((g, i) => (
                 <div className="row" key={i}><strong className="grow">{g.name}</strong><Badge tone="ink">{f.gb(g.memory_gb, 0)}</Badge>{g.cuda && <Badge>CUDA {g.cuda}</Badge>}</div>
               ))}
-              {!gpu && <span className="small muted">{t("home.noGpu")}</span>}
-              {!engine?.ready && (
+              {noLocal && <Notice tone="warn">{noLocalText}</Notice>}
+              {!gpu && !noLocal && <span className="small muted">{t("home.noGpu")}</span>}
+              {!engine?.ready && !noLocal && (
                 <div className="row wrap">
                   <span className="small muted">{setup.running ? t("home.engineRunning") : t("envs.engineNeeded")}</span>
                   <button className="btn small" disabled={setup.running} onClick={() => setupEngine()}>
@@ -120,7 +125,7 @@ export function Environments() {
                   </button>
                 </div>
               )}
-              {!engine?.ready && setup.error && <Notice tone="danger"><span className="small mono">{setup.error}</span></Notice>}
+              {!engine?.ready && !noLocal && setup.error && <Notice tone="danger"><span className="small mono">{setup.error}</span></Notice>}
             </div>
             <div className="leaders small">
               <Leader k={t("common.cpu")} v={`${system.cpu} · ${system.cpus}`} />

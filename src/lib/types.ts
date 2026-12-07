@@ -23,6 +23,11 @@ export interface SystemInfo {
   disk_free_gb: number | null;
   gpus: Gpu[];
   ssh: boolean;
+  /** ¿Se puede entrenar en esta máquina? Falso en un Mac con Intel (no hay PyTorch actual). Falta en versiones viejas. */
+  local_training?: boolean;
+  local_note?: string | null;
+  /** Por qué no: `intel-mac` o `rosetta` (la versión de Intel en un Mac con Apple Silicon). */
+  local_reason?: string | null;
 }
 
 export interface EngineStatus {

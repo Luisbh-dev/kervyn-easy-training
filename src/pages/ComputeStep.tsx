@@ -30,6 +30,9 @@ export function ComputeStep() {
   const target = draft.target;
   const setTarget = (next: Target) => edit((d) => ({ ...d, target: next }));
   const need = estimateVram(model?.params ?? null, draft.task, draft.method, draft.train, draft.lora.r)?.total ?? null;
+  // en un Mac con Intel «Esta máquina» no se puede elegir (no hay PyTorch actual)
+  const noLocal = system?.local_training === false;
+  const noLocalText = system?.local_reason === "rosetta" ? t("local.rosetta") : t("local.intelMac");
 
   const choose = (kind: Kind) => {
     if (kind === target.kind && !(kind === "ssh" && target.kind === "ssh" && target.env_id)) return;
@@ -45,10 +48,11 @@ export function ComputeStep() {
     <div className="stack loose">
       <Panel title={t("compute.where")} actions={<button className="btn small ghost" onClick={() => go("envs")}><Settings2 size={14} />{t("compute.manage")}</button>}>
         <div className="choices">
-          <button className={`choice ${target.kind === "local" ? "on" : ""}`} onClick={() => choose("local")} aria-pressed={target.kind === "local"}>
+          <button className={`choice ${target.kind === "local" ? "on" : ""}`} onClick={() => choose("local")} aria-pressed={target.kind === "local"} disabled={noLocal && target.kind !== "local"}>
             <span className="title"><Monitor size={17} />{t("compute.local")}</span>
             <span className="desc">{t("compute.local.d")}</span>
-            {system && <span className="row">{system.gpus[0] ? <Badge tone="ink">{system.gpus[0].name.replace("NVIDIA ", "")} · {f.gb(system.gpus[0].memory_gb, 0)}</Badge> : <Badge tone="warn">CPU</Badge>}</span>}
+            {system && <span className="row">{noLocal ? <Badge tone="warn">{t("home.engineUnavailable")}</Badge>
+              : system.gpus[0] ? <Badge tone="ink">{system.gpus[0].name.replace("NVIDIA ", "")} · {f.gb(system.gpus[0].memory_gb, 0)}</Badge> : <Badge tone="warn">CPU</Badge>}</span>}
           </button>
           {envs.map((env) => {
             const state = serverState(env);
@@ -79,7 +83,9 @@ export function ComputeStep() {
         </div>
       </Panel>
 
-      {target.kind === "local" && (
+      {target.kind === "local" && noLocal && <Notice tone="warn">{noLocalText}</Notice>}
+
+      {target.kind === "local" && !noLocal && (
         <Panel>
           <div className="stack">
             {!engine?.ready && (

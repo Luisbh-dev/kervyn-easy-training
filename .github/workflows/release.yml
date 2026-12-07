@@ -18,8 +18,10 @@ jobs:
             args: ""
           - platform: macos-latest
             args: "--target aarch64-apple-darwin"
+            target: aarch64-apple-darwin
           - platform: macos-latest
             args: "--target x86_64-apple-darwin"
+            target: x86_64-apple-darwin
           - platform: ubuntu-22.04
             args: ""
     runs-on: ${{ matrix.platform }}
@@ -47,9 +49,52 @@ jobs:
         with:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
           releaseName: "Kervyn Easy Training ${{ github.ref_name }}"
-          releaseBody: "Instaladores de Kervyn Easy Training. En Windows, el .msi o el -setup.exe."
+          releaseBody: |
+            **ES** · Kervyn Easy Training: aplicación de escritorio para hacer fine-tuning de modelos de Hugging Face de forma gráfica (GPU local, servidor por SSH, RunPod o Vast.ai).
+
+            **Qué descargar**
+            - **Windows**: `Kervyn.Easy.Training___VERSION___x64-setup.exe` (recomendado: por usuario, sin permisos de administrador). El `.msi` es para instalar para todos los usuarios o para el departamento de IT.
+            - **macOS**: `_aarch64.dmg` para Mac con chip Apple (M1 o posterior) y `_x64.dmg` para Intel. Para saberlo: menú Apple → Acerca de este Mac. Ignora los `.app.tar.gz`.
+            - **Linux**: `.AppImage` (hazlo ejecutable con `chmod +x`), `.deb` (Ubuntu/Debian) o `.rpm` (Fedora).
+
+            **Los instaladores aún no van firmados**
+            - Windows: si el navegador avisa, pulsa **Conservar**; luego, en SmartScreen, **Más información → Ejecutar de todas formas**. Si Smart App Control está activado no hay excepción por aplicación: solo se puede desactivar.
+            - macOS: la primera vez pulsa **Hecho**; después, **Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente**. Si no funciona: `xattr -dr com.apple.quarantine "/Applications/Kervyn Easy Training.app"`.
+
+            **Requisitos**
+            - Internet la primera vez (preparación del entorno) y unos 5 GB libres para el entorno de entrenamiento local.
+            - Entrenar en tu equipo: GPU NVIDIA (Windows o Linux), AMD con ROCm (solo Linux) o Mac con chip Apple. En los Mac Intel no hay entrenamiento local (PyTorch ya no se publica para ellos), pero sí por SSH, RunPod y Vast.ai.
+
+            ---
+
+            **EN** · Kervyn Easy Training: desktop app to fine-tune Hugging Face models graphically (local GPU, SSH server, RunPod or Vast.ai).
+
+            **Which file to download**
+            - **Windows**: `Kervyn.Easy.Training___VERSION___x64-setup.exe` (recommended: per-user, no admin rights). The `.msi` is for installing for all users or for IT.
+            - **macOS**: `_aarch64.dmg` for Macs with an Apple chip (M1 or later), `_x64.dmg` for Intel. To tell: Apple menu → About This Mac. Ignore the `.app.tar.gz` files.
+            - **Linux**: `.AppImage` (make it executable with `chmod +x`), `.deb` (Ubuntu/Debian) or `.rpm` (Fedora).
+
+            **The installers are not code-signed yet**
+            - Windows: if the browser warns, choose **Keep**; then, in SmartScreen, **More info → Run anyway**. If Smart App Control is on there is no per-app exception: the only way is turning it off.
+            - macOS: the first time press **Done**; then **System Settings → Privacy & Security → Open Anyway**. If that fails: `xattr -dr com.apple.quarantine "/Applications/Kervyn Easy Training.app"`.
+
+            **Requirements**
+            - Internet for the first setup and about 5 GB free for the local training environment.
+            - Local training: NVIDIA GPU (Windows or Linux), AMD with ROCm (Linux only) or an Apple-chip Mac. Intel Macs have no local training (PyTorch no longer ships for them), but SSH, RunPod and Vast.ai work.
           releaseDraft: true
           args: ${{ matrix.args }}
+      - name: Comprobar la firma del .app (macOS)
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="src-tauri/target/${{ matrix.target }}/release/bundle/macos/Kervyn Easy Training.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv --verbose=4 "$APP" 2>&1 | tee "$RUNNER_TEMP/sig.txt"
+          grep -q 'Identifier=ai.kervyn.easytraining' "$RUNNER_TEMP/sig.txt"
+          # sin recursos sellados, Gatekeeper dice "dañada"; solo con la firma del enlazador, igual
+          grep -q 'Sealed Resources' "$RUNNER_TEMP/sig.txt"
+          if grep -q 'linker-signed' "$RUNNER_TEMP/sig.txt"; then echo "El .app solo lleva la firma del enlazador"; exit 1; fi
       - name: Instaladores como artefactos (lanzamiento a mano)
         if: github.ref_type != 'tag'
         uses: actions/upload-artifact@v4

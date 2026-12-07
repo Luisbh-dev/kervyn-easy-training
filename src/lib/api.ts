@@ -295,7 +295,8 @@ function mock(cmd: string, args?: Record<string, unknown>): unknown {
     }
     case "system_info":
       return { os: "Windows 11 Pro", arch: "x86_64", host: "estudio", cpu: "AMD Ryzen 9 7950X", cpus: 32, ram_gb: 63.7, disk_free_gb: 812,
-        gpus: [{ vendor: "NVIDIA", name: "NVIDIA GeForce RTX 4090", memory_gb: 24, driver: "566.14", cuda: "12.7", supported: true, note: null }], ssh: true };
+        gpus: [{ vendor: "NVIDIA", name: "NVIDIA GeForce RTX 4090", memory_gb: 24, driver: "566.14", cuda: "12.7", supported: true, note: null }], ssh: true,
+        local_training: true, local_note: null, local_reason: null };
     case "engine_status":
       return { uv: "uv 0.13.8", env: "C:\\Users\\yo\\AppData\\Roaming\\ai.kervyn.easytraining\\python\\env", ready: true,
         detect: { torch: "2.15.0+cu128", cuda: true, devices: [{ name: "NVIDIA GeForce RTX 4090", memory_gb: 24 }] }, message: null };

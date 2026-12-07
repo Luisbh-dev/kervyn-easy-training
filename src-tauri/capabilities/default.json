@@ -9,6 +9,10 @@
     "core:default",
     "dialog:default",
     "opener:default",
+    {
+      "identifier": "opener:allow-open-path",
+      "allow": [{ "path": "$APPDATA/jobs" }, { "path": "$APPDATA/jobs/**" }]
+    },
     "core:window:allow-set-title",
     "core:window:allow-request-user-attention",
     "core:window:allow-is-focused"

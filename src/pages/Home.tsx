@@ -16,6 +16,9 @@ export function Home() {
   const { system, engine, go, resetDraft, edit, openRun, setModel, draft } = useStore();
   const setup = useStore((s) => s.setup);
   const setupEngine = useStore((s) => s.setupEngine);
+  // en un Mac con Intel no se puede entrenar aquí: ni botón de preparar ni invitación a usar la CPU
+  const noLocal = system?.local_training === false;
+  const noLocalText = system?.local_reason === "rosetta" ? t("local.rosetta") : t("local.intelMac");
   const [jobs, setJobs] = useState<JobMeta[]>([]);
   const [kervyn, setKervyn] = useState<ModelSummary[] | null>(null);
   const [kervynError, setKervynError] = useState(false);
@@ -97,7 +100,7 @@ export function Home() {
                   ))}
                   {system.gpus.some((g) => g.note) && <span className="small muted">{system.gpus.find((g) => g.note)?.note}</span>}
                 </div>
-              ) : <Notice tone="warn">{t("home.noGpu")}</Notice>}
+              ) : noLocal ? null : <Notice tone="warn">{t("home.noGpu")}</Notice>}
               <hr className="rule" />
               <div className="leaders">
                 <Leader k={<span className="row"><Cpu size={14} />{t("common.cpu")}</span>} v={`${system.cpu} · ${system.cpus}`} />
@@ -108,10 +111,10 @@ export function Home() {
           )}
         </Panel>
 
-        <Panel title={t("home.engine")} actions={engine?.ready
+        <Panel title={t("home.engine")} actions={noLocal ? <Badge tone="warn">{t("home.engineUnavailable")}</Badge> : engine?.ready
           ? <Badge tone="ok">{t("home.engineReady")}</Badge>
           : <Badge tone="warn">{t("home.engineMissing")}</Badge>}>
-          <div className="stack">
+          {noLocal ? <Notice tone="warn">{noLocalText}</Notice> : <div className="stack">
             <span className="small muted">{t("home.engineHelp")}</span>
             {engine?.ready && engine.detect && (
               <div className="leaders">
@@ -130,7 +133,7 @@ export function Home() {
             </div>
             {setup.running && <span className="row small muted"><Spinner size={14} />{t("home.engineRunning")}</span>}
             {setup.log.length > 0 && <div className="console" ref={logRef}>{setup.log.join("\n")}</div>}
-          </div>
+          </div>}
         </Panel>
       </div>
 

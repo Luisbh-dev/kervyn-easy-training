@@ -20,7 +20,41 @@ pub fn command<S: AsRef<OsStr>>(program: S) -> Command {
     {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    #[cfg(target_os = "linux")]
+    clean_appimage_env(&mut cmd);
     cmd
+}
+
+/// Dentro de un AppImage, `AppRun` deja en el entorno rutas y variables de las bibliotecas empaquetadas (PYTHONHOME,
+/// LD_LIBRARY_PATH, GTK...) que rompen el Python, uv, ssh... de un hijo. Se quita lo que es de `APPDIR` y se deja lo
+/// que el usuario tenía antes. Solo actúa si `APPIMAGE` y `APPDIR` están definidos.
+#[cfg(target_os = "linux")]
+fn clean_appimage_env(cmd: &mut Command) {
+    use std::env::{join_paths, split_paths, var_os};
+    let (Some(_), Some(appdir)) = (var_os("APPIMAGE"), var_os("APPDIR")) else { return };
+    let appdir = PathBuf::from(appdir);
+    // listas de rutas: fuera las de APPDIR y las vacías (un «:» final significaría la carpeta actual)
+    for key in ["LD_LIBRARY_PATH", "PATH", "XDG_DATA_DIRS", "PYTHONPATH", "PERLLIB", "QT_PLUGIN_PATH",
+                "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0", "GSETTINGS_SCHEMA_DIR"] {
+        let Some(value) = var_os(key) else { continue };
+        let kept: Vec<PathBuf> = split_paths(&value).filter(|p| !p.as_os_str().is_empty() && !p.starts_with(&appdir)).collect();
+        if kept.is_empty() {
+            cmd.env_remove(key);
+        } else if let Ok(joined) = join_paths(kept) {
+            cmd.env(key, joined);
+        } else {
+            cmd.env_remove(key);
+        }
+    }
+    // variables que AppRun o el gancho de GTK pisan por completo
+    for key in ["PYTHONHOME", "PYTHONDONTWRITEBYTECODE", "GTK_DATA_PREFIX", "GTK_THEME", "GTK_EXE_PREFIX", "GTK_PATH",
+                "GTK_IM_MODULE_FILE", "GDK_PIXBUF_MODULE_FILE", "GIO_MODULE_DIR", "GI_TYPELIB_PATH"] {
+        cmd.env_remove(key);
+    }
+    // AppRun hace chdir a $APPDIR/usr: con `python -m` esa carpeta sería sys.path[0]
+    if let Some(home) = var_os("HOME") {
+        cmd.current_dir(home);
+    }
 }
 
 pub struct Output {

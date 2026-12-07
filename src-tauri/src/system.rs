@@ -29,6 +29,12 @@ pub struct SystemInfo {
     pub disk_free_gb: Option<f64>,
     pub gpus: Vec<Gpu>,
     pub ssh: bool,
+    /// ¿Se puede entrenar y probar modelos en esta máquina? (no, en un Mac con Intel)
+    pub local_training: bool,
+    /// Por qué no, en español, cuando `local_training` es falso.
+    pub local_note: Option<String>,
+    /// El mismo motivo como código para la interfaz: `intel-mac` o `rosetta`.
+    pub local_reason: Option<String>,
 }
 
 fn gb(bytes: u64) -> f64 {
@@ -57,6 +63,7 @@ pub async fn detect() -> SystemInfo {
             note: Some("Memoria unificada: se usa hasta un 70 % para entrenar. Sin QLoRA.".into()),
         });
     }
+    let block = crate::engine::local_block();
     SystemInfo {
         os: System::long_os_version().unwrap_or_else(|| std::env::consts::OS.to_string()),
         arch: std::env::consts::ARCH.to_string(),
@@ -67,6 +74,9 @@ pub async fn detect() -> SystemInfo {
         disk_free_gb,
         gpus,
         ssh: which("ssh").is_some(),
+        local_training: block.is_none(),
+        local_note: block.map(|(_, message)| message.to_string()),
+        local_reason: block.map(|(code, _)| code.to_string()),
     }
 }
 

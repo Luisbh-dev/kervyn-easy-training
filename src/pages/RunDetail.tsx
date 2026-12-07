@@ -92,7 +92,7 @@ export function RunDetail() {
               <RotateCcw size={14} />{t("run.restart")}
             </ConfirmButton>
           )}
-          {dir && <button className="btn" onClick={() => openFolder(dir)}><FolderOpen size={14} />{t("run.folder")}</button>}
+          {dir && <button className="btn" onClick={() => { setError(null); Promise.resolve(openFolder(dir)).catch((e) => setError(e instanceof Error ? e.message : String(e))); }}><FolderOpen size={14} />{t("run.folder")}</button>}
           {!busyStatus && (
             <ConfirmButton className="btn ghost danger" disabled={busy || (!!cloud && !cloud.deleted)} title={t("run.deleteHelp")} ariaLabel={t("run.delete")} confirm={<><Trash2 size={14} />{t("run.confirmDelete")}</>}
               onConfirm={() => act(async () => { await api.jobDelete(meta.id); go("runs"); })}>
@@ -320,7 +320,7 @@ function FolderLink({ dir, sub, local, onError }: { dir: string; sub: string; lo
   const full = [dir, "output", sub].join(sep);
   // sin resultado descargado la carpeta no existe en este equipo: solo texto
   if (!local) return <span className="mono">{"output" + sep + sub}</span>;
-  return <button className="btn small ghost" title={full} onClick={() => { Promise.resolve(openFolder(full)).catch((e) => onError(String(e))); }}><FolderOpen size={13} />{"output" + sep + sub}</button>;
+  return <button className="btn small ghost" title={full} onClick={() => { Promise.resolve(openFolder(full)).catch((e) => onError(e instanceof Error ? e.message : String(e))); }}><FolderOpen size={13} />{"output" + sep + sub}</button>;
 }
 
 function summarise(events: JobEvent[], t: (key: Key) => string) {

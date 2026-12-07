@@ -2,6 +2,7 @@
 //! módulo; el entrenamiento lo hace el motor de Python (`engine/`) en esta máquina, en un servidor SSH o en una GPU
 //! alquilada.
 
+mod awake;
 mod cloud;
 mod engine;
 mod envs;
@@ -19,7 +20,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::util::Res;
 
@@ -185,7 +186,10 @@ fn job_delete(app: AppHandle, id: String) -> Res<()> {
 async fn job_reattach(app: AppHandle, id: String) -> Res<()> {
     let meta = jobs::load_meta(&app, &id)?;
     let task_app = app.clone();
+    // el equipo no se suspende mientras se sigue el trabajo (y, en la nube, hasta borrar la máquina)
+    let awake = awake::hold();
     tauri::async_runtime::spawn(async move {
+        let _awake = awake;
         let result = if meta.cloud.is_some() { cloud::reattach(task_app.clone(), id.clone()).await } else { remote::reattach(task_app.clone(), id.clone()).await };
         if let Err(message) = result {
             jobs::note(&task_app, &id, "error", json!({"message": message}));
@@ -327,9 +331,22 @@ async fn cloud_delete(app: AppHandle, id: String) -> Res<bool> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // primero de todos: una segunda copia sale aquí, antes de `setup` (que marcaría como huérfano el trabajo
+        // que la primera tiene en marcha), y solo trae al frente la ventana de la que ya está abierta
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(jobs::Running::default())
+        .setup(|app| {
+            // un trabajo local que quedó «en marcha» cuando se cerró la aplicación ya no lo está
+            jobs::repair_orphans(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             system_info, engine_status, engine_setup, secrets_status, secret_set, secret_delete, hf_kervyn, hf_search, hf_model,
             hf_dataset_preview, preview_file, engine_inspect, job_create, job_start, job_stop, job_list, job_get, job_delete,

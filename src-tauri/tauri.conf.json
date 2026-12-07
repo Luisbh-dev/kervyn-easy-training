@@ -35,6 +35,14 @@
       "../engine/ket/": "engine/ket/",
       "../engine/requirements.txt": "engine/requirements.txt",
       "../engine/bootstrap.sh": "engine/bootstrap.sh"
+    },
+    "macOS": {
+      "signingIdentity": "-"
+    },
+    "windows": {
+      "nsis": {
+        "languages": ["Spanish", "English"]
+      }
     }
   }
 }

@@ -2,7 +2,7 @@
 //! corre, máquina alquilada) y `events.jsonl` (lo que el motor ha contado). Aquí se crean, se listan y se lanzan en
 //! esta máquina; los remotos y los de la nube siguen en `remote.rs` y `cloud.rs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -86,6 +86,32 @@ pub struct JobMeta {
 pub struct Running {
     /// Canal para matar un trabajo local que no atiende la parada
     pub kill: Mutex<HashMap<String, mpsc::Sender<()>>>,
+    /// Trabajos que este proceso está llevando ahora (de cualquier destino): se apuntan antes de lanzarlos y se quitan
+    /// al terminar la tarea, bien o mal. Un trabajo local «en marcha» que no está aquí es de una ejecución anterior.
+    pub active: Mutex<HashSet<String>>,
+}
+
+/// ¿Es un trabajo local que consta como en marcha pero que este proceso no está ejecutando? Le pasa si se cerró la
+/// aplicación o se reinició el equipo durante el entrenamiento. Los de SSH y nube se retoman solos (`job_reattach`).
+fn orphaned(app: &AppHandle, meta: &JobMeta) -> bool {
+    if !matches!(meta.target, Target::Local) || !matches!(meta.status.as_str(), "preparing" | "running") {
+        return false;
+    }
+    match app.try_state::<Running>() {
+        Some(running) => !running.active.lock().map(|a| a.contains(&meta.id)).unwrap_or(true),
+        None => false,
+    }
+}
+
+const ORPHAN_MESSAGE: &str = "La aplicación se cerró (o el equipo se reinició) durante el entrenamiento. Usa «Repetir con cambios» o «Volver a lanzar».";
+
+/// Al arrancar: los trabajos locales que quedaron en marcha pasan a error, con su aviso en el fichero de eventos.
+pub fn repair_orphans(app: &AppHandle) {
+    for meta in list(app).unwrap_or_default() {
+        if orphaned(app, &meta) {
+            note(app, &meta.id, "error", json!({"message": ORPHAN_MESSAGE}));
+        }
+    }
 }
 
 pub fn jobs_dir(app: &AppHandle) -> Res<PathBuf> {
@@ -238,26 +264,55 @@ pub fn is_finished(status: &str) -> bool {
 /// Lanza el trabajo donde diga su destino.
 pub async fn start(app: AppHandle, id: String) -> Res<JobMeta> {
     let meta = load_meta(&app, &id)?;
-    if meta.status == "running" || meta.status == "provisioning" || meta.status == "preparing" {
-        return Err("Este trabajo ya está en marcha".into());
-    }
     if !matches!(meta.target, Target::Local) {
         // antes de alquilar nada: si las imágenes no caben en lo que se sube, se avisa ya
         let job = read_json(&job_dir(&app, &id)?.join("job.json"))?;
         check_remote_images(&job)?;
     }
-    let meta = update_meta(&app, &id, |m| {
-        m.status = "preparing".into();
-        m.started = Some(now());
-        m.finished = None;
-        m.error = None;
-        m.summary = None;
-    })?;
-    let _ = std::fs::remove_file(job_dir(&app, &id)?.join("events.jsonl"));
+    // `active` es el guarda: comprobar y apuntar el trabajo es un solo paso, y hasta que la tarea anterior no
+    // termine de verdad (también el borrado de una máquina alquilada) no se deja volver a lanzar
+    {
+        let running = app.state::<Running>();
+        let mut active = running.active.lock().map_err(err)?;
+        let busy = matches!(meta.status.as_str(), "running" | "provisioning" | "preparing");
+        // local y fuera de `active`: huérfano, se puede relanzar; los remotos y de la nube en marcha, nunca
+        if active.contains(&id) || (busy && !matches!(meta.target, Target::Local)) {
+            return Err("Este trabajo ya está en marcha".into());
+        }
+        active.insert(id.clone());
+    }
+    let forget = |app: &AppHandle, id: &str| {
+        if let Some(running) = app.try_state::<Running>() {
+            if let Ok(mut active) = running.active.lock() {
+                active.remove(id);
+            }
+        }
+    };
+    let prepared = (|| -> Res<JobMeta> {
+        let meta = update_meta(&app, &id, |m| {
+            m.status = "preparing".into();
+            m.started = Some(now());
+            m.finished = None;
+            m.error = None;
+            m.summary = None;
+        })?;
+        let _ = std::fs::remove_file(job_dir(&app, &id)?.join("events.jsonl"));
+        Ok(meta)
+    })();
+    let meta = match prepared {
+        Ok(meta) => meta,
+        Err(e) => {
+            forget(&app, &id);
+            return Err(e);
+        }
+    };
     let task_app = app.clone();
     let task_id = id.clone();
     let target = meta.target.clone();
+    // el equipo no se suspende mientras dure el trabajo; el guarda se suelta al terminar la tarea, como sea
+    let awake = crate::awake::hold();
     tauri::async_runtime::spawn(async move {
+        let _awake = awake;
         let result = match target {
             Target::Local => run_local(task_app.clone(), task_id.clone()).await,
             Target::Ssh { host, port, user, key } => {
@@ -269,11 +324,19 @@ pub async fn start(app: AppHandle, id: String) -> Res<JobMeta> {
         if let Err(message) = result {
             note(&task_app, &task_id, "error", json!({"message": message}));
         }
+        if let Some(running) = task_app.try_state::<Running>() {
+            if let Ok(mut active) = running.active.lock() {
+                active.remove(&task_id);
+            }
+        }
     });
     Ok(meta)
 }
 
 async fn run_local(app: AppHandle, id: String) -> Res<()> {
+    if let Some(message) = crate::engine::local_unsupported() {
+        return Err(message);
+    }
     let python = crate::engine::python(&app)?;
     if !python.is_file() {
         return Err("Esta máquina todavía no tiene el entorno de entrenamiento. Prepáralo en Inicio.".into());
@@ -285,7 +348,7 @@ async fn run_local(app: AppHandle, id: String) -> Res<()> {
     let dir = job_dir(&app, &id)?;
     let mut cmd = command(&python);
     cmd.arg("-m").arg("ket").arg("train").arg("--job").arg(dir.join("job.json")).arg("--out").arg(dir.join("output"))
-        .current_dir(&dir).env("PYTHONPATH", engine_dir(&app)?).env("PYTHONIOENCODING", "utf-8").env("PYTHONUNBUFFERED", "1")
+        .current_dir(&dir).env_remove("PYTHONHOME").env("PYTHONPATH", engine_dir(&app)?).env("PYTHONIOENCODING", "utf-8").env("PYTHONUNBUFFERED", "1")
         .stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Ok(Some(token)) = crate::secrets::get("hf_token") {
         cmd.env("HF_TOKEN", token);
@@ -348,6 +411,11 @@ pub async fn stop(app: AppHandle, id: String, force: bool) -> Res<()> {
     let dir = job_dir(&app, &id)?;
     match &meta.target {
         Target::Local => {
+            if orphaned(&app, &meta) {
+                // nadie lo está ejecutando: no hay nada que parar, solo dejar constancia
+                note(&app, &id, "stopped", json!({"message": "Parado (la aplicación se había cerrado durante el entrenamiento)"}));
+                return Ok(());
+            }
             std::fs::write(dir.join("output").join("STOP"), b"").map_err(err)?;
             if force {
                 let sender = app.try_state::<Running>().and_then(|r| r.kill.lock().ok().and_then(|m| m.get(&id).cloned()));
@@ -363,7 +431,7 @@ pub async fn stop(app: AppHandle, id: String, force: bool) -> Res<()> {
 
 pub fn delete(app: &AppHandle, id: &str) -> Res<()> {
     let meta = load_meta(app, id)?;
-    if !is_finished(&meta.status) && meta.status != "ready" {
+    if !is_finished(&meta.status) && meta.status != "ready" && !orphaned(app, &meta) {
         return Err("Para borrar un trabajo, primero páralo".into());
     }
     if let Some(cloud) = &meta.cloud {

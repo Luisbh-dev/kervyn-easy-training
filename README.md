@@ -129,10 +129,18 @@ El motor es el mismo en todas partes y habla por **líneas JSON** (`start`, `sta
 
 ## Instalar
 
-Descarga el instalador de la última versión en **Releases** (Windows: `.msi` o `-setup.exe`; macOS: `.dmg`; Linux:
-`.AppImage` o `.deb`). Los instaladores aún no van firmados: Windows puede avisar con SmartScreen (**Más información →
-Ejecutar de todas formas**) y macOS puede pedir que permitas la aplicación en **Ajustes del Sistema → Privacidad y
-seguridad**. Para entrenar en tu equipo, la primera vez pulsa **Inicio → Preparar esta máquina** (unos 5 GB).
+Descarga el instalador de la última versión en **Releases**:
+
+- **Windows**: `Kervyn.Easy.Training_<versión>_x64-setup.exe` (recomendado: por usuario, sin permisos de administrador). El `.msi` es para instalar para todos los usuarios o para IT.
+- **macOS**: `_aarch64.dmg` para Mac con chip Apple (M1 o posterior), `_x64.dmg` para Intel (menú Apple → Acerca de este Mac). Ignora los `.app.tar.gz`.
+- **Linux**: `.AppImage` (`chmod +x`), `.deb` (Ubuntu/Debian) o `.rpm` (Fedora).
+
+Los instaladores aún no van firmados:
+
+- **Windows**: si el navegador avisa, pulsa **Conservar**; en SmartScreen, **Más información → Ejecutar de todas formas**. Con Smart App Control activado no hay excepción por aplicación: solo se puede desactivar (Seguridad de Windows → Control de aplicaciones y navegador).
+- **macOS**: la primera vez pulsa **Hecho**; luego **Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente**. Si no sale, `xattr -dr com.apple.quarantine "/Applications/Kervyn Easy Training.app"`.
+
+Requisitos: internet la primera vez y unos 5 GB libres para el entorno de entrenamiento local. Para entrenar en tu equipo hace falta una GPU NVIDIA (Windows o Linux), AMD con ROCm (solo Linux) o un Mac con chip Apple; en los Mac Intel no hay entrenamiento local (PyTorch ya no se publica para ellos), pero sí por SSH, RunPod y Vast.ai. La primera vez pulsa **Inicio → Preparar esta máquina**.
 
 ## Desarrollar
 
@@ -288,10 +296,18 @@ The engine is the same everywhere and talks in **JSON lines** (`start`, `stage`,
 
 ### Install
 
-Download the installer of the latest version from **Releases** (Windows: `.msi` or `-setup.exe`; macOS: `.dmg`; Linux:
-`.AppImage` or `.deb`). The installers are not code-signed yet: Windows may show a SmartScreen warning (**More info →
-Run anyway**) and macOS may ask you to allow the app in **System Settings → Privacy & Security**. To train on your
-computer, the first time press **Home → Set up this machine** (about 5 GB).
+Download the installer of the latest version from **Releases**:
+
+- **Windows**: `Kervyn.Easy.Training_<version>_x64-setup.exe` (recommended: per-user, no admin rights). The `.msi` is for installing for all users or for IT.
+- **macOS**: `_aarch64.dmg` for Macs with an Apple chip (M1 or later), `_x64.dmg` for Intel (Apple menu → About This Mac). Ignore the `.app.tar.gz` files.
+- **Linux**: `.AppImage` (`chmod +x`), `.deb` (Ubuntu/Debian) or `.rpm` (Fedora).
+
+The installers are not code-signed yet:
+
+- **Windows**: if the browser warns, choose **Keep**; in SmartScreen, **More info → Run anyway**. With Smart App Control on there is no per-app exception: the only way is turning it off (Windows Security → App & browser control).
+- **macOS**: the first time press **Done**; then **System Settings → Privacy & Security → Open Anyway**. If it does not show, `xattr -dr com.apple.quarantine "/Applications/Kervyn Easy Training.app"`.
+
+Requirements: internet the first time and about 5 GB free for the local training environment. Local training needs an NVIDIA GPU (Windows or Linux), AMD with ROCm (Linux only) or an Apple-chip Mac; Intel Macs have no local training (PyTorch no longer ships for them), but SSH, RunPod and Vast.ai work. The first time press **Home → Set up this machine**.
 
 ### Develop
 
