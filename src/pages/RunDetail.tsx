@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, CopyPlus, ExternalLink, FolderOpen, Image as ImageIcon, Link2, MessageSquare, OctagonX, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, CopyPlus, ExternalLink, FolderOpen, Image as ImageIcon, Link2, MessageSquare, OctagonX, RotateCcw, Square, Trash2 } from "lucide-react";
 import { api, on, openExternal, openFolder, pickImage } from "../lib/api";
-import { useT } from "../lib/i18n";
+import { useT, type Key } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import * as f from "../lib/format";
 import { completeDraft } from "../lib/presets";
-import { dataParts, loadPartPreview, partKey, partRows } from "../lib/parts";
+import { formatLabel } from "../lib/datafmt";
+import { openDraft } from "../lib/openDraft";
 import type { Draft, JobEvent, JobMeta, Target } from "../lib/types";
 import { LineChart } from "../components/LineChart";
-import { Badge, Leader, Meter, Notice, Panel, Segmented, Spinner, Stat } from "../components/ui";
+import { Badge, ConfirmButton, Leader, Meter, Notice, Panel, Segmented, Spinner, Stat } from "../components/ui";
 import { StatusBadge, whereLabel } from "./Runs";
 
 /** «nombre» → «nombre-2», «nombre-2» → «nombre-3». */
@@ -22,33 +23,7 @@ async function reuse(meta: JobMeta) {
   const { job } = await api.jobGet(meta.id);
   const { id: _id, ...saved } = (job ?? {}) as Partial<Draft> & { id?: string };
   const draft = completeDraft({ ...saved, name: nextName(meta.name) }, meta.target as Target);
-  const store = useStore.getState();
-  store.loadDraft(draft, 4);
-  // lo que llegue tarde y ya no sea de este borrador (se descartó o se abrió otro) se tira
-  const seq = useStore.getState().draftSeq;
-  const same = () => useStore.getState().draftSeq === seq;
-  api.hfModel(draft.model.id).then((m) => { if (same()) store.setModel(m); }).catch(() => undefined);
-  const parts = dataParts(draft.data);
-  if (parts.length) {
-    // las filas son la suma de las partes, cada una con su tope (si alguna no se puede leer o no se sabe, se queda sin estimar)
-    // cada parte se lee por separado: una que falte no impide guardar la muestra de las demás (de ahí sale si se pueden juntar)
-    // con el tope de filas de cada parte: si se quita («Usar todas») mientras tanto, las filas de aquí ya no valen
-    const signature = (list: typeof parts) => list.map((p) => `${partKey(p)}#${p.max_rows ?? ""}`).join("\n");
-    Promise.allSettled(parts.map((p) => loadPartPreview(p, draft.task))).then((results) => {
-      const now = useStore.getState();
-      // si mientras tanto se descartó o se abrió otra configuración, o cambiaron las partes, el resultado se tira
-      if (!same() || signature(dataParts(now.draft.data)) !== signature(parts)) return;
-      results.forEach((r, i) => { if (r.status === "fulfilled") now.setPartSample(partKey(parts[i]), { columns: r.value.columns, rows: r.value.rows, kind: r.value.kind }); });
-      const totals = results.map((r, i) => (r.status === "fulfilled" ? partRows(parts[i], r.value.total) : null));
-      now.setRows(totals.every((n) => n != null) ? (totals as number[]).reduce((n, m) => n + m, 0) : null);
-    });
-    // la revisión es de lo que no es del Hub
-    const local = parts.filter((p) => p.source !== "hub");
-    const checked = (list: typeof parts) => list.filter((p) => p.source !== "hub").map((p) => `${p.train}|${p.extensions.join(",")}`).join("\n");
-    // la revisión solo vale si siguen siendo los mismos ficheros (si se quitó uno mientras tanto, ya hay otra en marcha)
-    if (local.length) api.dataStats(local.map((p) => ({ path: p.train, extensions: p.extensions })), draft.task, draft.data.columns)
-      .then((r) => { if (same() && checked(dataParts(useStore.getState().draft.data)) === checked(parts)) store.setStats(r); }).catch(() => undefined);
-  }
+  openDraft(draft, 4);
 }
 
 export function RunDetail() {
@@ -60,6 +35,9 @@ export function RunDetail() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const lang = useStore((s) => s.lang);
+  const mode = useStore((s) => s.mode);
 
   useEffect(() => {
     if (!runId) return;
@@ -69,18 +47,26 @@ export function RunDetail() {
     return () => { a.then((u) => u()); b.then((u) => u()); };
   }, [runId]);
 
-  const view = useMemo(() => summarise(events), [events]);
-  useEffect(() => { logRef.current?.scrollTo(0, logRef.current.scrollHeight); }, [view.log.length]);
+  // t solo cambia con el idioma
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const view = useMemo(() => summarise(events, t), [events, lang]);
+  // solo se baja al final si ya estabas abajo: si has subido a leer algo, no se mueve
+  useEffect(() => { if (stick.current) logRef.current?.scrollTo(0, logRef.current.scrollHeight); }, [view.log]);
 
-  if (!meta) return <div className="page">{error ? <Notice tone="danger">{error}</Notice> : <Spinner />}</div>;
+  if (!meta) return <div className="page">{error ? <><button className="btn ghost small" style={{ alignSelf: "flex-start" }} onClick={() => go("runs")}><ArrowLeft size={14} />{t("nav.runs")}</button><Notice tone="danger">{error}</Notice></> : <Spinner />}</div>;
   const busyStatus = meta.status === "running" || meta.status === "preparing" || meta.status === "provisioning";
   const cloud = meta.cloud;
   const spent = cloud ? (f.elapsedSince(cloud.created, cloud.deleted ? meta.finished : null) ?? 0) / 3600 * cloud.price_hour : null;
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
-    try { await fn(); } catch (e) { setError(String(e)); } finally { setBusy(false); }
+    try { await fn(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
+  // al volver a lanzar, el núcleo empieza un registro nuevo: lo de la vez anterior se tira también aquí
+  const restart = () => act(async () => {
+    setEvents([]);
+    try { await api.jobStart(meta.id); } catch (e) { api.jobGet(meta.id).then((r) => setEvents(r.events)).catch(() => undefined); throw e; }
+  });
 
   return (
     <div className="page fade-in">
@@ -90,16 +76,29 @@ export function RunDetail() {
           <div className="row"><h1>{meta.name}</h1><StatusBadge status={meta.status} /></div>
           <span className="muted mono small">{meta.model} · {t(`task.${meta.task}` as const)} · {t(`method.${meta.method}` as const)} · {whereLabel(meta)}</span>
         </div>
-        <div className="row">
-          {busyStatus && <button className="btn" disabled={busy} onClick={() => act(() => api.jobStop(meta.id))}><Square size={14} />{t("run.stop")}</button>}
-          {busyStatus && <button className="btn danger" disabled={busy} onClick={() => act(() => api.jobStop(meta.id, true))}><OctagonX size={14} />{t("run.kill")}</button>}
+        <div className="row wrap">
+          {busyStatus && <button className="btn" disabled={busy} title={t("run.stopHelp")} onClick={() => act(() => api.jobStop(meta.id))}><Square size={14} />{t("run.stop")}</button>}
+          {busyStatus && (
+            <ConfirmButton className="btn danger" disabled={busy} title={t("run.killHelp")} confirm={<><OctagonX size={14} />{t("run.confirmKill")}</>} onConfirm={() => act(() => api.jobStop(meta.id, true))}>
+              <OctagonX size={14} />{t("run.kill")}
+            </ConfirmButton>
+          )}
           {!busyStatus && meta.target.kind !== "local" && meta.status !== "done" && meta.remote_dir && (
             <button className="btn" disabled={busy} onClick={() => act(() => api.jobReattach(meta.id))}><Link2 size={14} />{t("run.follow")}</button>
           )}
           <button className="btn" disabled={busy} title={t("run.reuseHelp")} onClick={() => act(() => reuse(meta))}><CopyPlus size={14} />{t("run.reuse")}</button>
-          {!busyStatus && <button className="btn" disabled={busy} onClick={() => act(() => api.jobStart(meta.id))}>{t("run.restart")}</button>}
+          {!busyStatus && (
+            <ConfirmButton className="btn" disabled={busy} skip={meta.status !== "done"} title={t("run.restartHelp")} confirm={<><RotateCcw size={14} />{t("run.confirmRestart")}</>} onConfirm={restart}>
+              <RotateCcw size={14} />{t("run.restart")}
+            </ConfirmButton>
+          )}
           {dir && <button className="btn" onClick={() => openFolder(dir)}><FolderOpen size={14} />{t("run.folder")}</button>}
-          {!busyStatus && <button className="btn ghost danger" disabled={busy || (!!cloud && !cloud.deleted)} onClick={() => act(async () => { await api.jobDelete(meta.id); go("runs"); })}><Trash2 size={14} /></button>}
+          {!busyStatus && (
+            <ConfirmButton className="btn ghost danger" disabled={busy || (!!cloud && !cloud.deleted)} title={t("run.deleteHelp")} ariaLabel={t("run.delete")} confirm={<><Trash2 size={14} />{t("run.confirmDelete")}</>}
+              onConfirm={() => act(async () => { await api.jobDelete(meta.id); go("runs"); })}>
+              <Trash2 size={14} />
+            </ConfirmButton>
+          )}
         </div>
       </div>
 
@@ -108,8 +107,11 @@ export function RunDetail() {
       {cloud && !cloud.deleted && !busyStatus && (
         <Notice tone="warn">
           <div className="row between wrap">
-            <span>{t("home.live")} · {cloud.provider} · {cloud.gpu} · {f.money(cloud.price_hour)}/h</span>
-            <button className="btn small danger" onClick={() => act(() => api.cloudDelete(meta.id))}><Trash2 size={13} />{t("home.deleteMachine")}</button>
+            <span>{t("run.machineLive")} · {f.provider(cloud.provider)} · {cloud.gpu} · {f.money(cloud.price_hour)}/h</span>
+            <ConfirmButton className="btn small danger" disabled={busy} confirm={<><Trash2 size={13} />{t("run.confirmMachine")}</>}
+              onConfirm={() => act(async () => { if (!(await api.cloudDelete(meta.id))) throw new Error(t("home.deleteUnconfirmed", { p: f.provider(cloud.provider) })); })}>
+              {busy ? <Spinner size={13} /> : <Trash2 size={13} />}{t("home.deleteMachine")}
+            </ConfirmButton>
           </div>
         </Notice>
       )}
@@ -117,49 +119,57 @@ export function RunDetail() {
       <Panel>
         <div className="stack">
           <div className="row between">
-            <span className="label">{view.stage ? stageLabel(view.stage) : t("runs.status." + meta.status as never)}</span>
-            <span className="mono small">{view.step != null ? `${view.step.toLocaleString()} / ${view.total?.toLocaleString() ?? "?"}` : ""}</span>
+            <span className="label">{busyStatus && view.stage ? stageLabel(view.stage, t) : t(`runs.status.${meta.status}` as const)}</span>
+            <span className="mono small">{view.step != null ? `${f.num(view.step, 0)} / ${view.total != null ? f.num(view.total, 0) : "?"}` : ""}</span>
           </div>
-          <Meter value={view.total ? (view.step ?? 0) / view.total : meta.status === "done" ? 1 : 0} tone={meta.status === "done" ? "ok" : meta.status === "error" ? "danger" : ""} />
+          <Meter value={view.total ? (view.step ?? 0) / view.total : meta.status === "done" ? 1 : 0} tone={meta.status === "done" ? "ok" : meta.status === "error" ? "danger" : meta.status === "stopped" ? "warn" : ""} />
           <div className="figs">
             <Stat label={t("run.loss")} value={f.num(view.loss, 4)} detail={view.evalLoss != null ? `${t("run.evalLoss")}: ${f.num(view.evalLoss, 4)}` : undefined} />
             <Stat label={t("run.eta")} value={busyStatus ? f.duration(view.eta) : "—"} detail={view.speed ? `${f.num(view.speed, 1)} ${t("run.speed").toLowerCase()}` : undefined} />
-            <Stat label={t("run.gpuMem")} value={view.gpuMem != null ? f.gb(view.gpuMem) : "—"} detail={view.model ? `${f.params(view.model.trainable_params as number)} / ${f.params(view.model.params as number)}` : undefined} />
-            <Stat label={t("run.cost")} value={cloud ? f.money(spent) : "0 $"} detail={cloud ? `${f.money(cloud.price_hour)}/h · ${cloud.deleted ? "máquina borrada" : "máquina activa"}` : t("compute.local")} />
+            <Stat label={t("run.gpuMem")} value={view.gpuMem != null ? f.gb(view.gpuMem) : "—"} detail={view.model ? t("run.trainable", { a: f.params(view.model.trainable_params as number), b: f.params(view.model.params as number) }) : undefined} />
+            <Stat label={t("run.cost")} value={cloud ? f.money(spent) : f.money(0)} detail={cloud ? `${f.money(cloud.price_hour)}/h · ${t(cloud.deleted ? "run.machineDeleted" : "run.machineActive")}` : t("compute.local")} />
           </div>
         </div>
       </Panel>
 
-      <div className="grid two">
-        <Panel title={t("run.loss")}>
-          {view.losses.length === 0 ? <div className="empty small">{busyStatus ? t("run.waiting") : "—"}</div> : (
-            <LineChart ariaLabel={t("run.loss")} xLabel={t("run.step")} xMax={view.total ?? undefined} format={(v) => f.num(v, 3)}
-              series={[{ name: t("run.train"), color: "var(--chart-1)", points: view.losses },
-                ...(view.evals.length ? [{ name: t("run.evalLoss"), color: "var(--chart-2)", points: view.evals, dots: true }] : [])]} />
-          )}
-        </Panel>
-        <Panel title={t("run.lr")}>
-          {view.lrs.length === 0 ? <div className="empty small">—</div> : (
-            <LineChart ariaLabel={t("run.lr")} xLabel={t("run.step")} xMax={view.total ?? undefined} format={(v) => f.sci(v)}
-              series={[{ name: t("run.lr"), color: "var(--chart-1)", points: view.lrs }]} />
-          )}
-        </Panel>
-      </div>
+      {(() => {
+        const lossPanel = (
+          <Panel title={t("run.loss")} hint={t("run.lossHelp")}>
+            {view.losses.length === 0 ? <div className="empty small">{busyStatus ? t("run.waiting") : "—"}</div> : (
+              <LineChart ariaLabel={t("run.loss")} xLabel={t("run.step")} xMax={view.total ?? undefined} format={(v) => f.num(v, 3)}
+                series={[{ name: t("run.train"), color: "var(--chart-1)", points: view.losses },
+                  ...(view.evals.length ? [{ name: t("run.evalLoss"), color: "var(--chart-2)", points: view.evals, dots: true }] : [])]} />
+            )}
+          </Panel>
+        );
+        if (mode === "simple") return lossPanel;
+        return (
+          <div className="grid two">
+            {lossPanel}
+            <Panel title={t("run.lr")} hint={t("run.lrHelp")}>
+              {view.lrs.length === 0 ? <div className="empty small">{busyStatus ? t("run.waiting") : "—"}</div> : (
+                <LineChart ariaLabel={t("run.lr")} xLabel={t("run.step")} xMax={view.total ?? undefined} format={(v) => f.sci(v)}
+                  series={[{ name: t("run.lr"), color: "var(--chart-1)", points: view.lrs }]} />
+              )}
+            </Panel>
+          </div>
+        );
+      })()}
 
       <div className="grid two">
         <Panel title={t("run.result")}>
           <div className="leaders">
-            {view.data && <Leader k={t("wiz.data")} v={`${(view.data.rows_train as number)?.toLocaleString()} + ${(view.data.rows_eval as number ?? 0).toLocaleString()} · ${view.data.format ?? ""}`} />}
+            {view.data && <Leader k={t("wiz.data")} v={`${t("run.rows", { train: f.num(view.data.rows_train as number, 0), eval: f.num((view.data.rows_eval as number) ?? 0, 0) })}${view.data.format ? ` · ${formatLabel(String(view.data.format), t)}` : ""}`} />}
             {Array.isArray(view.data?.parts) && (view.data.parts as { name: string; rows: number; format?: string }[]).length > 1 && (
               <div className="stack tight">
                 <span className="label">{t("parts.eventTitle")}</span>
                 {(view.data.parts as { name: string; rows: number; format?: string }[]).map((p, i) => (
-                  <span key={i} className="small mono">{p.name} · {t("git.examples", { n: (p.rows ?? 0).toLocaleString() })}</span>
+                  <span key={i} className="small mono">{p.name} · {t("data.rows", { n: f.num(p.rows ?? 0, 0) })}</span>
                 ))}
               </div>
             )}
-            {view.data?.tokens_mean != null && <Leader k="tokens" v={`media ${f.num(view.data.tokens_mean as number, 0)} · p95 ${view.data.tokens_p95}`} />}
-            {view.model && <Leader k="dispositivo" v={`${view.model.device} · ${view.model.precision}`} />}
+            {view.data?.tokens_mean != null && <Leader k={t("run.length")} v={t("run.tokens", { mean: f.num(view.data.tokens_mean as number, 0), p95: f.num(view.data.tokens_p95 as number, 0) })} />}
+            {view.model && <Leader k={t("run.device")} v={`${view.model.device} · ${view.model.precision}`} />}
             {typeof meta.summary?.cer === "number" && (
               <Leader k={t("run.cer")} v={typeof meta.summary.cer_before === "number"
                 ? `${f.num(meta.summary.cer * 100, 2)} % · ${t("run.cerBefore", { p: `${f.num(meta.summary.cer_before * 100, 2)} %` })}`
@@ -167,18 +177,21 @@ export function RunDetail() {
             )}
             {meta.summary && <Leader k={t("run.loss")} v={f.num(meta.summary.final_loss as number, 4)} />}
             {meta.summary?.eval_loss != null && <Leader k={t("run.evalLoss")} v={f.num(meta.summary.eval_loss as number, 4)} />}
-            {meta.summary?.accuracy != null && <Leader k="accuracy" v={`${f.num((meta.summary.accuracy as number) * 100, 1)} %`} />}
-            {meta.summary && <Leader k="tiempo" v={f.duration(meta.summary.train_runtime_s as number)} />}
-            {meta.summary && <Leader k="salida" v={`${dir}/output/${meta.summary.kind === "adapter" ? "adapter" : "model"}`} title={String(meta.summary.path ?? "")} />}
-            {typeof meta.summary?.merged_path === "string" && <Leader k="modelo unido" v={`${dir}/output/merged`} />}
+            {meta.summary?.accuracy != null && <Leader k={t("run.accuracy")} v={`${f.num((meta.summary.accuracy as number) * 100, 1)} %`} />}
+            {meta.summary && <Leader k={t("run.time")} v={f.duration(meta.summary.train_runtime_s as number)} />}
+            {meta.summary && <Leader k={t("run.outputDir")} v={<FolderLink dir={dir} sub={meta.summary.kind === "adapter" ? "adapter" : "model"} local={meta.target.kind === "local" || !!meta.downloaded} onError={setError} />} title={String(meta.summary.path ?? "")} />}
+            {typeof meta.summary?.merged_path === "string" && <Leader k={t("run.mergedDir")} v={<FolderLink dir={dir} sub="merged" local={meta.target.kind === "local" || !!meta.downloaded} onError={setError} />} />}
           </div>
+          {typeof view.data?.truncated === "number" && view.data.truncated > 0 && (
+            <Notice tone="warn"><span className="small">{t("run.truncated", { n: f.num(view.data.truncated, 0), max: f.num(view.data.max_length as number, 0) })}</span></Notice>
+          )}
           {typeof meta.summary?.hub_url === "string" && (
             <button className="btn small" style={{ marginTop: 12 }} onClick={() => openExternal(meta.summary!.hub_url as string)}><ExternalLink size={13} />Hugging Face</button>
           )}
           {!meta.summary && <span className="small muted">—</span>}
         </Panel>
         <Panel title={t("run.log")}>
-          <div className="console" ref={logRef}>
+          <div className="console" ref={logRef} onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
             {view.log.map((line, i) => <div key={i} className={line.level}><span className="t">{line.time}</span>{line.text}</div>)}
           </div>
         </Panel>
@@ -217,7 +230,8 @@ function Playground({ id }: { id: string }) {
     <Panel title={t("run.try")}>
       <div className="stack">
         {!engine?.ready && <Notice tone="warn">{t("home.engineHelp")}</Notice>}
-        <textarea className="input" value={prompt} placeholder={t("run.prompt")} onChange={(e) => setPrompt(e.target.value)} />
+        <textarea className="input" value={prompt} placeholder={t("run.prompt")} onChange={(e) => setPrompt(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && prompt.trim() && !busy && engine?.ready) { e.preventDefault(); ask(); } }} />
         <div className="row"><button className="btn primary" disabled={!prompt.trim() || busy || !engine?.ready} onClick={ask}>{busy ? <Spinner /> : <MessageSquare size={15} />}{t("run.ask")}</button></div>
         {error && <Notice tone="danger"><span className="small mono">{error}</span></Notice>}
         {(before != null || after != null) && (
@@ -294,16 +308,22 @@ function OcrPlayground({ id, kervyn }: { id: string; kervyn: boolean }) {
   );
 }
 
-const STAGES: Record<string, string> = {
-  installing: "Preparando el entorno", uploading: "Subiendo el trabajo", loading_data: "Cargando los datos", loading_model: "Cargando el modelo",
-  training: "Entrenando", saving: "Guardando", merging: "Uniendo el adaptador", pushing: "Publicando en Hugging Face", downloading: "Bajando el resultado", measuring: "Midiendo el error (CER)",
-};
+const STAGES = ["installing", "uploading", "loading_data", "loading_model", "training", "saving", "merging", "pushing", "downloading", "measuring"];
 
-function stageLabel(stage: string) {
-  return STAGES[stage] ?? stage;
+function stageLabel(stage: string, t: (key: Key) => string) {
+  return STAGES.includes(stage) ? t(`stage.${stage}` as Key) : stage;
 }
 
-function summarise(events: JobEvent[]) {
+/** Botón que abre una carpeta del resultado (salida, modelo unido), con su ruta completa en el título. */
+function FolderLink({ dir, sub, local, onError }: { dir: string; sub: string; local: boolean; onError: (message: string) => void }) {
+  const sep = dir.includes("\\") ? "\\" : "/";
+  const full = [dir, "output", sub].join(sep);
+  // sin resultado descargado la carpeta no existe en este equipo: solo texto
+  if (!local) return <span className="mono">{"output" + sep + sub}</span>;
+  return <button className="btn small ghost" title={full} onClick={() => { Promise.resolve(openFolder(full)).catch((e) => onError(String(e))); }}><FolderOpen size={13} />{"output" + sep + sub}</button>;
+}
+
+function summarise(events: JobEvent[], t: (key: Key) => string) {
   const losses: { x: number; y: number }[] = [];
   const evals: { x: number; y: number }[] = [];
   const lrs: { x: number; y: number }[] = [];
@@ -337,7 +357,7 @@ function summarise(events: JobEvent[]) {
         break;
       case "stage":
         stage = e.stage as string;
-        log.push({ time, text: `▸ ${stageLabel(stage)}${e.detail ? ` · ${e.detail}` : ""}`, level: "" });
+        log.push({ time, text: `▸ ${stageLabel(stage, t)}${e.detail ? ` · ${e.detail}` : ""}`, level: "" });
         break;
       case "model":
         model = e;
@@ -349,16 +369,16 @@ function summarise(events: JobEvent[]) {
         log.push({ time, text: String(e.message), level: String(e.level ?? "") });
         break;
       case "cloud":
-        log.push({ time, text: `☁ ${e.state}${e.machine ? ` · ${e.machine}` : ""}${e.price_hour ? ` · ${e.price_hour} $/h` : ""}${e.cost_usd != null ? ` · gasto ${e.cost_usd} $` : ""}${e.message ? ` · ${e.message}` : ""}`, level: e.state === "delete_failed" ? "error" : "" });
+        log.push({ time, text: `☁ ${e.state}${e.machine ? ` · ${e.machine}` : ""}${e.price_hour ? ` · ${e.price_hour} $/h` : ""}${e.cost_usd != null ? ` · ${t("run.spent")} ${e.cost_usd} $` : ""}${e.message ? ` · ${e.message}` : ""}`, level: e.state === "delete_failed" ? "error" : "" });
         break;
       case "error":
         log.push({ time, text: `✕ ${e.message}${e.hint ? `\n${e.hint}` : ""}`, level: "error" });
         break;
       case "done":
-        log.push({ time, text: "✓ Terminado", level: "" });
+        log.push({ time, text: `✓ ${t("runs.status.done")}`, level: "" });
         break;
       case "stopped":
-        log.push({ time, text: `■ ${e.message ?? "Parado"}`, level: "warn" });
+        log.push({ time, text: `■ ${e.message ?? t("runs.status.stopped")}`, level: "warn" });
         break;
     }
   }

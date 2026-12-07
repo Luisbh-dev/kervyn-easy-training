@@ -3,8 +3,10 @@ import { SlidersHorizontal } from "lucide-react";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import {
-  advancedChanges, applyPreset, CAUSAL, defaultTrain, EMBED_LOSSES, estimateVram, fit, methodsFor, ocrFamily, OPTIMIZERS, recommendMethod, resetAdvanced, SCHEDULERS, usesAdapters, type Preset,
+  advancedChanges, applyPreset, CAUSAL, defaultTrain, EMBED_LOSSES, estimateVram, fit, methodsFor, ocrFamily, OPTIMIZERS, qloraOk, recommendMethod, resetAdvanced, SCHEDULERS, suggestLength, targetGpu, usesAdapters, type Preset,
 } from "../lib/presets";
+import { useEstimate } from "../lib/estimate";
+import { useSecret } from "../lib/useSecret";
 import * as f from "../lib/format";
 import type { LoraConfig, Method, TrainConfig } from "../lib/types";
 import { Badge, Field, Leader, Meter, Notice, NumberInput, Panel, Segmented, Toggle } from "../components/ui";
@@ -21,14 +23,31 @@ const PRESETS: Preset[] = ["fast", "balanced", "quality"];
 
 export function TrainStep() {
   const t = useT();
-  const { draft, edit, model, mode, preset, setPreset } = useStore();
+  const { draft, edit, model, mode, preset, setPreset, system, envs } = useStore();
   const train = draft.train;
   const memory = targetMemory();
   const estimate = estimateVram(model?.params ?? null, draft.task, draft.method, train, draft.lora.r);
   const status = fit(estimate?.total ?? null, memory);
-  const recommended = recommendMethod(model?.params ?? null, draft.task, train, memory, model);
+  // QLoRA solo corre en NVIDIA (o en un servidor/la nube): donde no puede, nunca se recomienda
+  const qlora = qloraOk(draft.target, system, envs);
+  const gpu = targetGpu(draft.target, system, envs);
+  const recommended = recommendMethod(model?.params ?? null, draft.task, train, memory, model, qlora);
   const advanced = mode === "advanced";
-  const choosePreset = (p: Preset) => { setPreset(p); edit((d) => ({ ...d, train: applyPreset(d.train, d.task, p) })); };
+  const time = useEstimate();
+  // sin GPU con nombre se dice en minúsculas («en esta máquina»), no con el título de la tarjeta
+  const timeHint = gpu.name ? t("train.timeOn", { gpu: gpu.name }) : t("train.timeHere");
+  // al salir de «Prueba rápida» se restaura la longitud: se pasa la longitud de base (la de los datos o la de partida)
+  const choosePreset = (p: Preset) => {
+    // solo se restaura al salir de «Prueba rápida»: un 1024 elegido a mano no se toca
+    const prev = useStore.getState().preset;
+    setPreset(p);
+    edit((d) => {
+      const base = prev === "fast" ? (suggestLength(useStore.getState().stats, d.task) ?? defaultTrain(d.task, d.method, model?.params ?? null).max_length) : null;
+      return { ...d, train: applyPreset(d.train, d.task, p, base) };
+    });
+  };
+  // el consejo de «No cabe» no manda a QLoRA donde no corre o si ya es el método
+  const fitNoKey = !qlora || draft.method === "qlora" ? "train.fitNoNoQlora" : "train.fitNo";
 
   return (
     <div className="stack loose">
@@ -51,26 +70,31 @@ export function TrainStep() {
                 {e && (
                   <span className="row">
                     <Badge>≈ {f.gb(e.total)}</Badge>
-                    {s === "ok" && <Badge tone="ok">{t("train.fitOk")}</Badge>}
-                    {s === "tight" && <Badge tone="warn">{t("train.fitTight")}</Badge>}
-                    {s === "no" && <Badge tone="danger">{t("train.noFit")}</Badge>}
+                    {method === "qlora" && !qlora ? <Badge tone="danger">{t("train.qloraNo")}</Badge> : (
+                      <>
+                        {s === "ok" && <Badge tone="ok">{t("train.fitOk")}</Badge>}
+                        {s === "tight" && <Badge tone="warn">{t("train.fitTight")}</Badge>}
+                        {s === "no" && <Badge tone="danger">{t("train.noFit")}</Badge>}
+                      </>
+                    )}
                   </span>
                 )}
               </button>
             );
           })}
         </div>
+        {draft.method === "qlora" && !qlora && <Notice tone="warn">{t("train.qloraNoHelp", { gpu: gpu.name ?? t("common.cpu") })}</Notice>}
         {draft.task === "ocr" && ocrFamily(model) === "kervyn" && <Notice tone="info">{t("train.ocrKervyn")}</Notice>}
         {draft.task === "ocr" && ocrFamily(model) === "seq2seq" && <Notice tone="info">{t("train.ocrSeq2seq")}</Notice>}
       </Panel>
 
-      <div className="grid" style={{ gridTemplateColumns: "minmax(0, 1.5fr) minmax(0, 1fr)", alignItems: "start" }}>
+      <div className="split">
         <div className="stack loose">
           {advanced ? <AdvancedSettings preset={preset} onPreset={choosePreset} /> : <SimpleSettings preset={preset} onPreset={choosePreset} />}
         </div>
 
         <div className="stack sticky-side">
-          <Panel title={t("train.memory")} hint={memory ? t("train.memoryOf", { gb: f.gb(memory, 0) }) : undefined}>
+          <Panel title={t("train.memory")} hint={memory ? (gpu.name ? t("train.memoryOn", { gb: f.gb(memory, 0), gpu: gpu.name.replace("NVIDIA ", "") }) : t("train.memoryOf", { gb: f.gb(memory, 0) })) : undefined}>
             {!estimate ? <span className="small muted">{t("train.fitUnknown")}</span> : (
               <div className="stack">
                 <div className="row between">
@@ -80,14 +104,24 @@ export function TrainStep() {
                   {status === "no" && <Badge tone="danger">{t("train.noFit")}</Badge>}
                 </div>
                 {memory && <Meter value={estimate.total / memory} tone={status === "ok" ? "ok" : status === "tight" ? "warn" : "danger"} />}
-                {status === "no" && <Notice tone="danger">{t("train.fitNo")}</Notice>}
+                {status === "no" && <Notice tone="danger">{t(fitNoKey)}</Notice>}
                 {advanced && (
                   <div className="leaders small">
-                    <Leader k="pesos" v={f.gb(estimate.weights)} />
-                    <Leader k="gradientes + optimizador" v={f.gb(estimate.optimizer)} />
-                    <Leader k="activaciones" v={f.gb(estimate.activations)} />
+                    <Leader k={t("train.memWeights")} v={f.gb(estimate.weights)} />
+                    <Leader k={t("train.memOptim")} v={f.gb(estimate.optimizer)} />
+                    <Leader k={t("train.memActs")} v={f.gb(estimate.activations)} />
+                    <Leader k={t("train.memOverhead")} v={f.gb(estimate.overhead)} />
                   </div>
                 )}
+              </div>
+            )}
+          </Panel>
+          <Panel title={t("est.time")} hint={timeHint}>
+            {!time ? <span className="small muted">{t("est.unknown")}</span> : (
+              <div className="stack tight">
+                <span className="stat"><span className="value">≈ {f.duration(time.seconds)}</span></span>
+                <span className="small muted">{t("est.range", { low: f.duration(time.low), high: f.duration(time.high) })}</span>
+                {time.cost != null && <span className="small">{t("est.cost")}: ≈ {f.money(time.cost)}</span>}
               </div>
             )}
           </Panel>
@@ -107,7 +141,7 @@ function SimpleSettings({ preset, onPreset }: { preset: Preset; onPreset: (p: Pr
   return (
     <>
       <Panel title={t("train.goal")}>
-        <div className="choices" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+        <div className="choices" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))" }}>
           {PRESETS.map((p) => (
             <button key={p} className={`choice ${preset === p ? "on" : ""}`} aria-pressed={preset === p} onClick={() => onPreset(p)}>
               <span className="title">{t(`train.${p}` as const)}</span>
@@ -174,17 +208,21 @@ function AdvancedSettings({ preset, onPreset }: { preset: Preset; onPreset: (p: 
 
   return (
     <>
-      <Panel title={t("train.basic")} actions={
-        <Segmented value={preset} onChange={onPreset}
-          options={PRESETS.map((p) => ({ value: p, label: t(`train.${p}` as const) }))} />
-      }>
+      <Panel title={t("train.basic")}>
         <div className="stack">
+          <Field label={t("train.preset")} help={t("train.presetHelp")}>
+            <Segmented value={preset} onChange={onPreset} label={t("train.preset")}
+              options={PRESETS.map((p) => ({ value: p, label: t(`train.${p}` as const) }))} />
+          </Field>
           <div className="grid three">
             <Field label={t("train.epochs")} help={t("train.epochsHelp")}>
               <NumberInput value={train.epochs} min={0.1} step={0.5} onChange={(v) => setTrain({ epochs: positive(v, 1) })} />
             </Field>
             <Field label={t("train.lr")}>
-              <input className="input mono" defaultValue={train.lr} key={train.lr} onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) setTrain({ lr: v }); }} />
+              {/* Enter confirma; si lo escrito no vale, vuelve el valor que hay */}
+              <input className="input mono" defaultValue={train.lr} key={train.lr}
+                onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) setTrain({ lr: v }); else e.currentTarget.value = String(train.lr); }} />
             </Field>
             <Field label={t("train.maxLength")}>
               <select className="select" value={train.max_length} onChange={(e) => setTrain({ max_length: Number(e.target.value) })}>
@@ -234,7 +272,8 @@ function AdvancedSettings({ preset, onPreset }: { preset: Preset; onPreset: (p: 
           <Field label="Adam β2"><NumberInput value={train.adam_beta2} step={0.001} min={0} max={1} onChange={(v) => setTrain({ adam_beta2: positive(v, 0.999) })} /></Field>
           <Field label="Adam ε">
             <input className="input mono" defaultValue={train.adam_epsilon} key={train.adam_epsilon}
-              onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) setTrain({ adam_epsilon: v }); }} />
+              onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+              onBlur={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) setTrain({ adam_epsilon: v }); else e.currentTarget.value = String(train.adam_epsilon); }} />
           </Field>
         </div>
       </Group>
@@ -360,7 +399,7 @@ function AdvancedSettings({ preset, onPreset }: { preset: Preset; onPreset: (p: 
               <>
                 <Field label={t("train.embedLoss")} help={t("train.embedLossHelp")}>
                   <Select value={train.embed_loss} options={EMBED_LOSSES} onChange={(v) => setTrain({ embed_loss: v })}
-                    labels={{ auto: "auto", mnrl: "MNRL", cached_mnrl: "MNRL con caché", symmetric_mnrl: "MNRL simétrica", cosent: "CoSENT", angle: "AnglE" }} />
+                    labels={{ auto: "auto", mnrl: "MNRL", cached_mnrl: t("train.lossCached"), symmetric_mnrl: t("train.lossSym"), cosent: "CoSENT", angle: "AnglE" }} />
                 </Field>
                 {train.embed_loss === "cached_mnrl" && (
                   <Field label={t("train.miniBatch")}>
@@ -387,11 +426,13 @@ function AdvancedSettings({ preset, onPreset }: { preset: Preset; onPreset: (p: 
 function OutputPanel() {
   const t = useT();
   const { draft, edit } = useStore();
+  const go = useStore((s) => s.go);
+  const hasHf = useSecret("hf_token");
   return (
     <Panel title={t("train.output")}>
       <div className="stack">
         <Field label={t("train.name")}>
-          <input className="input" value={draft.name} onChange={(e) => edit((d) => ({ ...d, name: e.target.value }))} placeholder="mi-ajuste" />
+          <input className="input" value={draft.name} onChange={(e) => edit((d) => ({ ...d, name: e.target.value }))} placeholder={t("train.namePh")} />
         </Field>
         {draft.method !== "full" && (
           <Toggle checked={draft.output.merge} onChange={(v) => edit((d) => ({ ...d, output: { ...d.output, merge: v } }))}>{draft.task === "ocr" ? t("train.ocrMerge") : t("train.merge")}</Toggle>
@@ -399,14 +440,23 @@ function OutputPanel() {
         <Toggle checked={!!draft.output.push_to_hub} onChange={(v) => edit((d) => ({ ...d, output: { ...d.output,
           push_to_hub: v ? { repo: d.output.push_to_hub?.repo ?? "", private: true } : null } }))}>{t("train.push")}</Toggle>
         {draft.output.push_to_hub && (
-          <div className="grid" style={{ gridTemplateColumns: "minmax(0, 1fr) auto", alignItems: "end" }}>
+          <div className="stack tight">
             <Field label={t("train.repo")}>
-              <input className="input mono" value={draft.output.push_to_hub.repo} placeholder="usuario/mi-modelo"
+              <input className="input mono" value={draft.output.push_to_hub.repo} placeholder={t("train.repoPh")}
                 onChange={(e) => edit((d) => ({ ...d, output: { ...d.output, push_to_hub: { ...d.output.push_to_hub!, repo: e.target.value } } }))} />
             </Field>
+            {draft.output.push_to_hub.repo.trim() && !draft.output.push_to_hub.repo.includes("/") && <span className="small muted">{t("train.repoHelp")}</span>}
             <Toggle checked={draft.output.push_to_hub.private} onChange={(v) => edit((d) => ({ ...d, output: { ...d.output,
               push_to_hub: { ...d.output.push_to_hub!, private: v } } }))}>{t("train.private")}</Toggle>
           </div>
+        )}
+        {draft.output.push_to_hub && hasHf === false && (
+          <Notice tone="warn">
+            <div className="row between wrap">
+              <span className="small">{t("train.pushNoToken")}</span>
+              <button className="btn small" onClick={() => go("settings")}>{t("nav.settings")}</button>
+            </div>
+          </Notice>
         )}
       </div>
     </Panel>

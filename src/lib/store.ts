@@ -1,6 +1,7 @@
 // Estado de la interfaz: página, borrador del ajuste en curso, máquina detectada, entornos guardados y preferencias.
 
 import { create } from "zustand";
+import { api } from "./api";
 import { newDraft, targetFor, type Preset } from "./presets";
 import type { PartSample } from "./parts";
 import type { DataStats, Draft, EngineStatus, Mode, ModelDetail, Page, SshEnv, SystemInfo } from "./types";
@@ -43,6 +44,12 @@ interface State {
   setPartSample: (path: string, sample: PartSample | null) => void;
   system: SystemInfo | null;
   engine: EngineStatus | null;
+  /** Preparación del motor en esta máquina (tarda minutos): sigue aunque se cambie de pantalla. */
+  setup: { running: boolean; log: string[]; error: string | null };
+  /** Una línea más del registro de la preparación (evento «engine-setup», lo escucha App). */
+  setupLog: (line: string) => void;
+  /** Prepara (o repara) el motor; si ya está en marcha, no hace nada. */
+  setupEngine: () => Promise<void>;
   /** Servidores SSH guardados en «Entornos». */
   envs: SshEnv[];
   /** Entorno con el que empieza cada ajuste nuevo: `local`, `runpod`, `vast` o `ssh:<id>`. */
@@ -56,6 +63,13 @@ interface State {
   edit: (change: (draft: Draft) => Draft) => void;
   /** Cambia cada vez que se descarta o se carga otro borrador: lo que se pidió antes de eso ya no es de este borrador. */
   draftSeq: number;
+  /** El borrador tal cual se lanzó (null = ninguno). Si sigue igual, no es un ajuste a medias: Inicio no ofrece «seguir con el
+   *  ajuste» y «Entrenar aquí» empieza otro. Cualquier cambio posterior crea otro objeto y vuelve a contar como empezado. */
+  launched: Draft | null;
+  /** Marca el borrador actual como lanzado (lo llama NewJob tras un `jobStart` correcto). */
+  markLaunched: () => void;
+  /** ¿Hay un ajuste empezado y sin lanzar (con modelo o datos)? */
+  draftStarted: () => boolean;
   resetDraft: () => void;
   setPreset: (preset: Preset) => void;
   setModel: (model: ModelDetail | null) => void;
@@ -86,12 +100,33 @@ export const useStore = create<State>((set, get) => ({
   stats: null,
   partSamples: {},
   draftSeq: 0,
+  launched: null,
+  markLaunched: () => set((state) => ({ launched: state.draft })),
+  draftStarted: () => {
+    const { draft, launched } = get();
+    return draft !== launched && !!(draft.model.id || draft.data.train);
+  },
   setPartSample: (path, sample) => set((state) => {
     if (!sample) { const { [path]: _gone, ...rest } = state.partSamples; return { partSamples: rest }; }
     return { partSamples: { ...state.partSamples, [path]: sample } };
   }),
   system: null,
   engine: null,
+  setup: { running: false, log: [], error: null },
+  // solo mientras la preparación la pidió el usuario: la puesta al día automática del núcleo (antes de entrenar) no enseña consola
+  setupLog: (line) => set((state) => state.setup.running ? { setup: { ...state.setup, log: [...state.setup.log.slice(-300), line] } } : state),
+  setupEngine: async () => {
+    if (get().setup.running) return;
+    set({ setup: { running: true, log: [], error: null } });
+    try {
+      const status = await api.engineSetup();
+      if (status) set({ engine: status }); // fuera de Tauri no hay respuesta: se queda como estaba
+    } catch (e) {
+      set((state) => ({ setup: { ...state.setup, error: String(e) } }));
+    } finally {
+      set((state) => ({ setup: { ...state.setup, running: false } }));
+    }
+  },
   envs: [],
   defaultEnv: saved<string>("ket.defaultEnv", "local"),
   gitlabHost: saved<string>("ket.gitlabHost", ""),

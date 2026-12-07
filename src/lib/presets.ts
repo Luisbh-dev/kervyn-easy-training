@@ -111,11 +111,17 @@ export function resetAdvanced(draft: Draft, params: number | null): Draft {
 
 export type Preset = "fast" | "balanced" | "quality";
 
-export function applyPreset(train: TrainConfig, task: Task, preset: Preset): TrainConfig {
+export function applyPreset(train: TrainConfig, task: Task, preset: Preset, baseLength: number | null = null): TrainConfig {
   // OCR: los conjuntos suelen ser pequeños (cientos de recortes) y aguantan más pasadas
   const epochs = task === "ocr" ? { fast: 1, balanced: 3, quality: 5 }[preset]
     : { fast: 1, balanced: task === "classification" ? 3 : CAUSAL.includes(task) ? 2 : 1, quality: task === "classification" ? 5 : 3 }[preset];
-  return { ...train, epochs, max_length: preset === "fast" && CAUSAL.includes(task) ? Math.min(train.max_length, 1024) : train.max_length };
+  let max_length = train.max_length;
+  if (CAUSAL.includes(task)) {
+    if (preset === "fast") max_length = Math.min(train.max_length, 1024);
+    // al volver de la prueba rápida se recupera la longitud de antes (la de serie o la que piden los datos)
+    else if (baseLength && baseLength > 1024 && train.max_length === 1024) max_length = baseLength;
+  }
+  return { ...train, epochs, max_length };
 }
 
 export function newDraft(target: Target = { kind: "local" }): Draft {
@@ -208,16 +214,23 @@ export function fit(need: number | null, have: number | null): "ok" | "tight" | 
   return "no";
 }
 
-/** Método recomendado según la memoria disponible. */
+/** Método recomendado según la memoria disponible (sin QLoRA si donde se entrena no la admite). */
 export function recommendMethod(params: number | null, task: Task, train: TrainConfig, memory: number | null,
-  model?: Pick<ModelDetail, "model_type"> | null): Method {
+  model?: Pick<ModelDetail, "model_type"> | null, qlora = true): Method {
   if (!usesAdapters(task, model)) return "full";
   if (!params || !memory) return "lora";
-  for (const method of ["lora", "qlora"] as Method[]) {
+  for (const method of (qlora ? ["lora", "qlora"] : ["lora"]) as Method[]) {
     const estimate = estimateVram(params, task, method, train);
     if (estimate && estimate.total <= memory * 0.85) return method;
   }
-  return "qlora";
+  return qlora ? "qlora" : "lora";
+}
+
+/** ¿Se puede usar QLoRA (bitsandbytes, solo NVIDIA) donde se va a entrenar? En esta máquina, si su GPU es NVIDIA (mientras no se
+ *  sabe, sí). Los servidores por SSH solo se aceptan con GPU NVIDIA (nvidia-smi) y la nube alquila NVIDIA: sí. */
+export function qloraOk(target: Target, system: SystemInfo | null, _envs: SshEnv[]): boolean {
+  if (target.kind !== "local") return true;
+  return !system || system.gpus[0]?.vendor.toUpperCase() === "NVIDIA";
 }
 
 /** Pasos y tiempo aproximados (para la estimación de coste en la nube). */

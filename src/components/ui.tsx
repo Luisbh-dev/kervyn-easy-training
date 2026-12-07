@@ -1,6 +1,6 @@
 // Piezas de la interfaz con la marca de Kervyn.
 
-import { useId, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, Info, Loader2, XCircle, type LucideIcon } from "lucide-react";
 
 /** El chip de kervyn.ai: patillas y la K calada, con el degradado del verde de kervyn-dev al azul de kervyn-data. */
@@ -56,12 +56,25 @@ export function Field({ label, help, children }: { label: ReactNode; help?: Reac
   );
 }
 
+/** Campo numérico. Mientras tiene el foco se ve lo que se escribe (también vacío) y quien lo usa recibe cada valor; al salir se
+ *  ve el valor de verdad (el que dejó, ya corregido). Enter lo confirma. La rueda del ratón no lo cambia: le quita el foco y la
+ *  página se desplaza. */
 export function NumberInput({ value, onChange, step, min, max, mono = true, placeholder }: {
   value: number | null; onChange: (v: number | null) => void; step?: number; min?: number; max?: number; mono?: boolean; placeholder?: string;
 }) {
+  const [text, setText] = useState<string | null>(null);
   return (
-    <input className={`input ${mono ? "mono" : ""}`} type="number" value={value ?? ""} step={step} min={min} max={max} placeholder={placeholder}
-      onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))} />
+    <input className={`input ${mono ? "mono" : ""}`} type="number" value={text ?? (value ?? "")} step={step} min={min} max={max} placeholder={placeholder}
+      onFocus={() => setText(value == null ? "" : String(value))}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setText(raw);
+        if (raw === "") onChange(null);
+        else if (Number.isFinite(Number(raw))) onChange(Number(raw));
+      }}
+      onBlur={() => setText(null)}
+      onKeyDown={(e) => { if (e.key === "Enter" && !e.currentTarget.form) e.currentTarget.blur(); }}
+      onWheel={(e) => { if (document.activeElement === e.currentTarget) e.currentTarget.blur(); }} />
   );
 }
 
@@ -74,12 +87,38 @@ export function Toggle({ checked, onChange, children, disabled }: { checked: boo
   );
 }
 
-/** Botones de elección única. `icon` (opcional) va delante del texto de cada opción. */
-export function Segmented<T extends string>({ value, options, onChange }: {
-  value: T; options: { value: T; label: ReactNode; icon?: LucideIcon }[]; onChange: (v: T) => void;
+/** Botón de una acción que no se deshace (borrar, cortar, sustituir): el primer clic pide confirmación (`confirm`, en rojo) y el
+ *  segundo la hace; Escape, salir del botón o 5 s sin pulsar lo dejan como estaba. `skip`: sin confirmación (no hay nada que perder). */
+export function ConfirmButton({ onConfirm, confirm, children, className = "btn", title, ariaLabel, disabled, skip = false }: {
+  onConfirm: () => void; confirm: ReactNode; children: ReactNode; className?: string; title?: string; ariaLabel?: string; disabled?: boolean; skip?: boolean;
+}) {
+  const [armed, setArmed] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!armed) return;
+    ref.current?.focus();
+    const timer = setTimeout(() => setArmed(false), 5000);
+    return () => clearTimeout(timer);
+  }, [armed]);
+  const armedClass = [...new Set([...className.split(" ").filter((c) => c && c !== "ghost"), "danger"])].join(" ");
+  return (
+    <button ref={ref} type="button" className={armed ? armedClass : className} title={title} aria-label={armed ? undefined : ariaLabel} disabled={disabled}
+      onBlur={() => setArmed(false)}
+      // WebKit (macOS) quita el foco en el mousedown de un botón: sin esto el blur desarma antes del clic que confirma
+      onMouseDown={(e) => { if (armed) e.preventDefault(); }}
+      onKeyDown={(e) => { if (e.key === "Escape") setArmed(false); }}
+      onClick={() => { if (skip || armed) { setArmed(false); onConfirm(); } else setArmed(true); }}>
+      {armed ? confirm : children}
+    </button>
+  );
+}
+
+/** Botones de elección única. `icon` (opcional) va delante del texto de cada opción. `label`: nombre accesible del grupo. */
+export function Segmented<T extends string>({ value, options, onChange, label }: {
+  value: T; options: { value: T; label: ReactNode; icon?: LucideIcon }[]; onChange: (v: T) => void; label?: string;
 }) {
   return (
-    <div className="segmented" role="radiogroup">
+    <div className="segmented" role="radiogroup" aria-label={label}>
       {options.map(({ value: option, label, icon: Icon }) => (
         <button key={option} type="button" role="radio" aria-checked={value === option} className={value === option ? "on" : ""}
           onClick={() => onChange(option)}>

@@ -6,6 +6,7 @@ import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import type { GitFetched, GitOrigin, GitRepo, Task } from "../lib/types";
 import { joinPath } from "../lib/parts";
+import * as f from "../lib/format";
 import { Badge, Field, Notice, Segmented, Spinner } from "./ui";
 
 export interface GitChoice { path: string; kind: "repo" | "file" | "images"; extensions: string[]; origin: GitOrigin }
@@ -159,6 +160,9 @@ export function GitSource({ task, addLabel, onPick }: { task: Task; addLabel: st
     return { path: joinPath(fetched.path, rel), kind: current, extensions: [], origin: { ...base, path: rel } };
   };
   const ready = choice();
+  // las extensiones de la lista se activan y se quitan con un clic; el campo de texto vale para las que no salen en ella
+  const exts = parsedExts();
+  const toggleExt = (e: string) => setExtText((exts.includes(e) ? exts.filter((x) => x !== e) : [...exts, e]).join(", "));
 
   const kindLabel: Record<Kind, string> = { repo: t("git.useAll"), file: t("git.useFile"), images: t("git.useImages") };
 
@@ -183,19 +187,25 @@ export function GitSource({ task, addLabel, onPick }: { task: Task; addLabel: st
           <div className="row small muted" style={{ alignItems: "center" }}><Spinner /></div>
         ) : (
           <div className="stack tight">
-            <input className="input" value={filter} placeholder={t("git.filter")} onChange={(e) => setFilter(e.target.value)} />
+            <input className="input" value={filter} placeholder={t("git.filter")} onChange={(e) => setFilter(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && shown.length === 1) open(shown[0].id); }} />
             <div className="panel flush" style={{ maxHeight: 220, overflow: "auto" }}>
               <div className="model-list">
                 {shown.map((r) => (
-                  <button key={r.id} className={`model-row ${repo === r.id ? "on" : ""}`} aria-pressed={repo === r.id} onClick={() => open(r.id)}>
-                    <span className="id">{r.id}</span>
-                    <span className="meta">
-                      {r.private && <Badge tone="warn">{t("git.private")}</Badge>}
-                      {r.description && <span className="small muted">{r.description}</span>}
+                  <button key={r.id} className={`model-row ${repo === r.id ? "on" : ""}`} aria-pressed={repo === r.id} title={r.id} onClick={() => open(r.id)}>
+                    <span className="stack tight" style={{ gap: 2 }}>
+                      <span className="id">{r.id}</span>
+                      {r.description && <span className="small muted" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.description}</span>}
                     </span>
+                    {r.private && <span className="meta"><Badge tone="warn">{t("git.private")}</Badge></span>}
                   </button>
                 ))}
               </div>
+              {shown.length === 0 && (
+                <div className="small muted" style={{ padding: "10px 14px" }}>
+                  {filter.trim() ? t("git.noMatch", { q: filter.trim() }) : t("git.noRepos", { p: provider === "gitlab" ? "GitLab" : "GitHub" })}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -237,12 +247,12 @@ export function GitSource({ task, addLabel, onPick }: { task: Task; addLabel: st
       {fetched && !fetching && (
         <div className="stack">
           <div className="row wrap" style={{ alignItems: "center" }}>
-            <span className="small">{t("git.fetched", { files: fetched.files, size: fetched.size_mb.toFixed(1) })}</span>
+            <span className="small">{t("git.fetched", { files: f.num(fetched.files, 0), size: f.num(fetched.size_mb, 1) })}</span>
             {fetched.commit && <span className="small mono muted">{fetched.commit.slice(0, 7)}</span>}
           </div>
 
           {fetched.lfs_pointers > 0 && (
-            <Notice tone="warn"><span className="small">{t("git.lfs", { n: fetched.lfs_pointers.toLocaleString() })}</span></Notice>
+            <Notice tone="warn"><span className="small">{t("git.lfs", { n: f.num(fetched.lfs_pointers, 0) })}</span></Notice>
           )}
 
           <Field label={t("git.use")}>
@@ -254,7 +264,11 @@ export function GitSource({ task, addLabel, onPick }: { task: Task; addLabel: st
               <span className="small muted">{t("git.useAllHelp")}</span>
               {fetched.extensions.length > 0 && (
                 <div className="row wrap">
-                  {fetched.extensions.map(([e, n]) => <Badge key={e}>{e} · {n}</Badge>)}
+                  {fetched.extensions.map(([e, n]) => (
+                    <button type="button" key={e} className={`badge pick ${exts.includes(e) ? "ok" : ""}`} aria-pressed={exts.includes(e)} onClick={() => toggleExt(e)}>
+                      {e} · {f.num(n, 0)}
+                    </button>
+                  ))}
                 </div>
               )}
               <Field label={t("git.extensions")} help={t("git.extensionsHelp")}>
@@ -274,7 +288,7 @@ export function GitSource({ task, addLabel, onPick }: { task: Task; addLabel: st
           {current === "images" && (
             fetched.image_folders.length > 0 ? (
               <select className="select mono" value={folder} onChange={(e) => setFolder(e.target.value)}>
-                {fetched.image_folders.map(([p, n]) => <option key={p} value={p}>{p} · {t("git.examples", { n })}</option>)}
+                {fetched.image_folders.map(([p, n]) => <option key={p} value={p}>{p} · {t("git.examples", { n: f.num(n, 0) })}</option>)}
               </select>
             ) : <span className="small muted">{t("git.noImages")}</span>
           )}

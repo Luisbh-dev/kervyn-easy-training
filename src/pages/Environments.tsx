@@ -4,6 +4,7 @@ import { api, pickKey } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import { targetFor } from "../lib/presets";
+import { parseSsh } from "../lib/ssh";
 import * as f from "../lib/format";
 import type { CloudGpu, SshEnv } from "../lib/types";
 import { Badge, Empty, Field, Leader, Notice, NumberInput, Panel, Spinner } from "../components/ui";
@@ -20,8 +21,11 @@ export function serverState(env: SshEnv): "ready" | "nogpu" | "down" | "untested
 
 export function Environments() {
   const t = useT();
-  const { system, engine, envs, setEnvs, defaultEnv, setDefaultEnv, resetDraft, edit, go } = useStore();
+  const { system, engine, envs, setEnvs, defaultEnv, setDefaultEnv, resetDraft, edit, go, setStep } = useStore();
+  const setup = useStore((s) => s.setup);
+  const setupEngine = useStore((s) => s.setupEngine);
   const [editing, setEditing] = useState<SshEnv | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [keys, setKeys] = useState<Record<string, { set: boolean; masked?: string }>>({});
@@ -47,16 +51,19 @@ export function Environments() {
   };
 
   const save = async (env: SshEnv) => {
-    setError(null);
+    setFormError(null);
     try {
       const saved = await api.envSave(env);
       setEditing(null);
       await reload();
       check(saved.id);
     } catch (e) {
-      setError(String(e));
+      setFormError(String(e));
     }
   };
+
+  /** Abre el formulario (nuevo o de un servidor guardado) sin el error de la vez anterior. */
+  const openForm = (env: SshEnv) => { setFormError(null); setEditing(env); };
 
   const remove = async (id: string) => {
     await api.envDelete(id).catch((e) => setError(String(e)));
@@ -66,6 +73,13 @@ export function Environments() {
 
   /** Empieza un ajuste nuevo en este entorno. */
   const trainHere = (env: string) => {
+    // Si ya hay un ajuste empezado, se conserva: solo se cambia dónde se entrena y se va al paso «Dónde».
+    if (useStore.getState().draftStarted()) {
+      edit((d) => ({ ...d, target: targetFor(env, useStore.getState().envs) }));
+      setStep(3);
+      go("new");
+      return;
+    }
     resetDraft();
     edit((d) => ({ ...d, target: targetFor(env, useStore.getState().envs) }));
     go("new");
@@ -87,7 +101,7 @@ export function Environments() {
       <Panel className={defaultEnv === "local" ? "feature" : ""} title={<span className="row"><Monitor size={17} />{t("envs.local")}</span>}
         hint={system ? `${system.host} · ${system.os} · ${system.arch}` : undefined}
         actions={<>
-          {!system ? null : !gpu ? <Badge tone="warn">CPU</Badge> : engine?.ready ? <Badge tone="ok">{t("envs.ready")}</Badge> : <Badge tone="warn">{t("home.engineMissing")}</Badge>}
+          {!system ? null : !gpu ? <Badge tone="warn">CPU</Badge> : engine?.ready ? <Badge tone="ok">{t("envs.ready")}</Badge> : <Badge tone="warn">{t("envs.engineMissing")}</Badge>}
           <DefaultButton id="local" />
           <button className="btn small primary" onClick={() => trainHere("local")}><Rocket size={14} />{t("envs.use")}</button>
         </>}>
@@ -100,10 +114,13 @@ export function Environments() {
               {!gpu && <span className="small muted">{t("home.noGpu")}</span>}
               {!engine?.ready && (
                 <div className="row wrap">
-                  <span className="small muted">{t("envs.engineNeeded")}</span>
-                  <button className="btn small" onClick={() => go("home")}><Wrench size={14} />{t("home.engineSetup")}</button>
+                  <span className="small muted">{setup.running ? t("home.engineRunning") : t("envs.engineNeeded")}</span>
+                  <button className="btn small" disabled={setup.running} onClick={() => setupEngine()}>
+                    {setup.running ? <Spinner size={14} /> : <Wrench size={14} />}{t("home.engineSetup")}
+                  </button>
                 </div>
               )}
+              {!engine?.ready && setup.error && <Notice tone="danger"><span className="small mono">{setup.error}</span></Notice>}
             </div>
             <div className="leaders small">
               <Leader k={t("common.cpu")} v={`${system.cpu} · ${system.cpus}`} />
@@ -115,12 +132,12 @@ export function Environments() {
       </Panel>
 
       <Panel title={<span className="row"><Server size={17} />{t("envs.ssh")}</span>} hint={t("envs.sshHelp")}
-        actions={<button className="btn small" onClick={() => setEditing(blank())}><Plus size={14} />{t("envs.add")}</button>}>
+        actions={<button className="btn small" onClick={() => openForm(blank())}><Plus size={14} />{t("envs.add")}</button>}>
         <div className="stack">
-          {editing && <ServerForm value={editing} onCancel={() => setEditing(null)} onSave={save} />}
+          {editing && <ServerForm value={editing} error={formError} onCancel={() => setEditing(null)} onSave={save} />}
           {envs.length === 0 && !editing ? <Empty icon={<Server size={22} />}>{t("envs.none")}</Empty> : (
             <div className="env-grid">
-              {envs.map((env) => <ServerCard key={env.id} env={env} busy={busy === env.id} onTest={() => check(env.id)} onEdit={() => setEditing(env)}
+              {envs.map((env) => <ServerCard key={env.id} env={env} busy={busy === env.id} onTest={() => check(env.id)} onEdit={() => openForm(env)}
                 onDelete={() => remove(env.id)} onTrain={trainHere} />)}
             </div>
           )}
@@ -185,17 +202,34 @@ function ServerCard({ env, busy, onTest, onEdit, onDelete, onTrain }: {
   );
 }
 
-function ServerForm({ value, onSave, onCancel }: { value: SshEnv; onSave: (env: SshEnv) => void; onCancel: () => void }) {
+function ServerForm({ value, error, onSave, onCancel }: { value: SshEnv; error: string | null; onSave: (env: SshEnv) => Promise<void>; onCancel: () => void }) {
   const t = useT();
   const [env, setEnv] = useState(value);
+  const [saving, setSaving] = useState(false);
   useEffect(() => setEnv(value), [value]);
   const set = (change: Partial<SshEnv>) => setEnv((e) => ({ ...e, ...change }));
+  const valid = !!env.host.trim() && !!env.user.trim();
+  // Si en el campo del servidor se pegó una orden ssh («ssh -p 2222 root@host -i clave») o «usuario@host», se reparte en sus campos.
+  const split = (e: SshEnv): SshEnv => {
+    const p = parseSsh(e.host);
+    return p ? { ...e, ...p, key: p.key ?? e.key } : e;
+  };
+  const submit = async () => {
+    if (!valid || saving) return;
+    const final = split(env);
+    setEnv(final);
+    setSaving(true);
+    try { await onSave(final); } finally { setSaving(false); }
+  };
   return (
-    <div className="panel feature fade-in">
+    <form className="panel feature fade-in" onSubmit={(e) => { e.preventDefault(); submit(); }} onKeyDown={(e) => { if (e.key === "Escape") onCancel(); }}>
       <div className="stack">
+        <h3>{value.id ? t("envs.editing", { name: value.name || value.host }) : t("envs.newServer")}</h3>
         <div className="grid" style={{ gridTemplateColumns: "minmax(0, 1.2fr) minmax(0, 2fr) 96px minmax(0, 1fr)" }}>
-          <Field label={t("envs.name")}><input className="input" value={env.name} placeholder="GPU del laboratorio" onChange={(e) => set({ name: e.target.value })} autoFocus /></Field>
-          <Field label={t("compute.host")}><input className="input mono" value={env.host} placeholder="gpu.miempresa.com" onChange={(e) => set({ host: e.target.value })} /></Field>
+          <Field label={t("envs.name")}><input className="input" value={env.name} placeholder={t("envs.namePlaceholder")} onChange={(e) => set({ name: e.target.value })} autoFocus /></Field>
+          <Field label={t("compute.host")} help={t("envs.hostHelp")}>
+            <input className="input mono" value={env.host} placeholder={t("envs.hostPlaceholder")} onChange={(e) => set({ host: e.target.value })} onBlur={() => setEnv((cur) => split(cur))} />
+          </Field>
           <Field label={t("compute.port")}><NumberInput value={env.port} min={1} onChange={(v) => set({ port: Math.round(v ?? 22) })} /></Field>
           <Field label={t("compute.user")}><input className="input mono" value={env.user} onChange={(e) => set({ user: e.target.value })} /></Field>
         </div>
@@ -203,17 +237,18 @@ function ServerForm({ value, onSave, onCancel }: { value: SshEnv; onSave: (env: 
           <Field label={t("compute.key")}>
             <div className="row">
               <input className="input mono" value={env.key ?? ""} placeholder="~/.ssh/id_ed25519" onChange={(e) => set({ key: e.target.value || null })} />
-              <button className="btn" onClick={async () => { const k = await pickKey(); if (k) set({ key: k }); }} aria-label={t("compute.key")}><KeyRound size={15} /></button>
+              <button type="button" className="btn" onClick={async () => { const k = await pickKey(); if (k) set({ key: k }); }} title={t("envs.pickKey")} aria-label={t("envs.pickKey")}><KeyRound size={15} /></button>
             </div>
           </Field>
           <Field label={t("envs.notes")}><input className="input" value={env.notes ?? ""} onChange={(e) => set({ notes: e.target.value || null })} /></Field>
         </div>
+        {error && <Notice tone="danger"><span className="small mono" style={{ whiteSpace: "pre-wrap" }}>{error}</span></Notice>}
         <div className="row">
-          <button className="btn primary" disabled={!env.host.trim() || !env.user.trim()} onClick={() => onSave(env)}><PlugZap size={15} />{t("envs.saveTest")}</button>
-          <button className="btn ghost" onClick={onCancel}>{t("common.cancel")}</button>
+          <button type="submit" className="btn primary" disabled={!valid || saving}>{saving ? <Spinner /> : <PlugZap size={15} />}{t("envs.saveTest")}</button>
+          <button type="button" className="btn ghost" onClick={onCancel}>{t("common.cancel")}</button>
         </div>
       </div>
-    </div>
+    </form>
   );
 }
 

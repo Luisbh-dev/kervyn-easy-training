@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Activity, Home as HomeIcon, Plus, Server, Settings as SettingsIcon } from "lucide-react";
 import { api, on, openExternal, requestAttention, setWindowTitle } from "./lib/api";
 import { useT } from "./lib/i18n";
 import { useStore } from "./lib/store";
 import type { JobEvent, JobMeta, Page } from "./lib/types";
-import { Logo } from "./components/ui";
+import { Logo, Spinner } from "./components/ui";
 import { Home } from "./pages/Home";
 import { NewJob } from "./pages/NewJob";
 import { Runs } from "./pages/Runs";
@@ -19,6 +19,13 @@ export function App() {
   const t = useT();
   const { page, go, theme, lang, mode, setMode, setSystem, setEngine, setEnvs } = useStore();
   const [active, setActive] = useState(0);
+  const mainRef = useRef<HTMLElement>(null);
+  const step = useStore((s) => s.step);
+  const runId = useStore((s) => s.runId);
+  const setupRunning = useStore((s) => s.setup.running);
+
+  // al cambiar de página o de paso se empieza arriba: el que se desplaza es <main>
+  useEffect(() => { mainRef.current?.scrollTo({ top: 0 }); }, [page, runId, step]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme === "auto" ? "" : theme;
@@ -49,7 +56,9 @@ export function App() {
       if (progress.delete(meta.id)) title();
       if (before && before !== meta.status && ["done", "error", "stopped"].includes(meta.status)) requestAttention();
     });
-    return () => { a.then((u) => u()); b.then((u) => u()); };
+    // el registro de la preparación del motor vive en la tienda: no se pierde al cambiar de página
+    const c = on<{ stage: string; line: string }>("engine-setup", ({ line }) => useStore.getState().setupLog(line));
+    return () => { a.then((u) => u()); b.then((u) => u()); c.then((u) => u()); };
   }, []);
 
   useEffect(() => {
@@ -80,12 +89,18 @@ export function App() {
             <div className="sub">{t("brand.sub")}</div>
           </div>
         </div>
-        <nav className="nav">
-          {nav.map((item) => (
-            <button key={item.page} className={page === item.page || (item.page === "runs" && page === "run") ? "active" : ""} onClick={() => go(item.page)}>
-              <item.icon size={16} />{item.label}{item.count ? <span className="count">{item.count}</span> : null}
-            </button>
-          ))}
+        <nav className="nav" aria-label={t("nav.label")}>
+          {nav.map((item) => {
+            const isActive = page === item.page || (item.page === "runs" && page === "run");
+            return (
+              <button key={item.page} className={isActive ? "active" : ""} aria-current={isActive ? "page" : undefined} onClick={() => go(item.page)}>
+                <item.icon size={16} />{item.label}{item.count ? <span className="count">{item.count}</span> : null}
+                {item.page === "home" && setupRunning && (
+                  <span style={{ marginLeft: "auto", display: "inline-flex" }} title={t("home.engineRunning")}><Spinner size={13} /></span>
+                )}
+              </button>
+            );
+          })}
         </nav>
         <div className="mode-switch" role="radiogroup" aria-label={t("mode.label")}>
           <span className="label-mono">{t("mode.label")}</span>
@@ -115,7 +130,7 @@ export function App() {
           <div className="mono" style={{ marginTop: 6 }}>v{__APP_VERSION__}</div>
         </div>
       </aside>
-      <main className="main">
+      <main className="main" ref={mainRef}>
         {page === "home" && <Home />}
         {page === "new" && <NewJob />}
         {page === "runs" && <Runs />}

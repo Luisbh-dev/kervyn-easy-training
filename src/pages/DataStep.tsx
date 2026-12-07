@@ -3,14 +3,15 @@ import { Database, ExternalLink, Eye, FileUp, FolderOpen, GitBranch, HardDrive, 
 import { api, onFileDrop, openExternal, pickFile, pickFiles, type GitProvider } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
-import { detect, EXAMPLE, FORMAT_FIELDS, FORMATS_FOR, typedRow } from "../lib/datafmt";
+import { columnLabel, detect, EXAMPLE, FORMAT_FIELDS, FORMATS_FOR, formatLabel, typedRow } from "../lib/datafmt";
+import { hubDatasetId } from "../lib/hubIds";
 import { EXAMPLES, type ExampleDataset } from "../lib/examples";
 import { ocrFamily, overShare, suggestLength } from "../lib/presets";
 import * as f from "../lib/format";
 import { dataParts, exampleOf, exampleRows, formatsOfParts, joinPath, loadPartPreview, partKey, partName, partRows, partsConflictPair, withParts, type Part, type PartPreview } from "../lib/parts";
 import type { DataSource, DataSpec, Task } from "../lib/types";
 import { GitSource, type GitChoice } from "../components/GitSource";
-import { Badge, DataTable, Field, Notice, NumberInput, Panel, Segmented, Spinner, Stat } from "../components/ui";
+import { Badge, ConfirmButton, DataTable, Field, Notice, NumberInput, Panel, Segmented, Spinner, Stat } from "../components/ui";
 
 /** Lo que se sabe de cada parte (por su clave): su vista previa o el error al leerla. */
 interface PartInfo { loading: boolean; preview?: PartPreview; error?: string; missing?: boolean }
@@ -40,6 +41,8 @@ export function DataStep() {
   const [hubConfig, setHubConfig] = useState("");
   const [hubSplit, setHubSplit] = useState("");
   const [hubLoading, setHubLoading] = useState(false);
+  // el ejemplo que se está leyendo (para el giro dentro de su tarjeta)
+  const [picking, setPicking] = useState<string | null>(null);
   const inflight = useRef(new Set<string>());
   const checkSeq = useRef(0);
   const checkedKey = useRef(stats ? checkKey : "");
@@ -242,7 +245,18 @@ export function DataStep() {
     if (current.task === "ocr" && dataParts(current.data).some((p) => p.source !== "hub")) check();
   };
 
-  const pickExample = (example: ExampleDataset) => addHub(example.id, example.config, example.split, { maxRows: example.maxRows, ocrTask: example.ocrTask });
+  const pickExample = (example: ExampleDataset) => {
+    const key = `${example.id}-${example.config}`;
+    setPicking(key);
+    addHub(example.id, example.config, example.split, { maxRows: example.maxRows, ocrTask: example.ocrTask }).finally(() => setPicking(null));
+  };
+
+  /** Añade el conjunto del formulario del Hub (acepta también la dirección de huggingface.co). */
+  const submitHub = () => {
+    const id = hubDatasetId(hubId);
+    if (id && !hubLoading) addHub(id, hubConfig.trim(), hubSplit.trim());
+  };
+  const onHubEnter = (e: React.KeyboardEvent) => { if (e.key === "Enter") submitHub(); };
 
   // arrastrar y soltar uno o varios ficheros sobre la ventana: se añaden
   useEffect(() => {
@@ -355,22 +369,27 @@ export function DataStep() {
                   const total = info?.preview?.total;
                   const capped = p.max_rows != null && p.max_rows > 0 && (total == null || total > p.max_rows);
                   return (
-                    <div key={key} className={`part-row ${key === activeKey ? "on" : ""}`}>
+                    <div key={key} className={`part-row ${key === activeKey ? "on" : ""} ${parts.length > 1 ? "pick" : ""}`}
+                      onClick={parts.length > 1 ? (e) => { if (!(e.target as HTMLElement).closest("button")) setSelected(key); } : undefined}>
                       <div className="stack tight" style={{ minWidth: 0 }}>
-                        <div className="row wrap" style={{ alignItems: "center" }}>
-                          <Icon size={14} aria-hidden="true" />
-                          <span className="id" title={p.train}>{p.source === "hub" ? p.train : o ? `${o.repo} · ${o.branch}` : f.basename(p.train)}</span>
-                          {o?.commit && <span className="small mono muted">{o.commit.slice(0, 7)}</span>}
-                          {info?.loading && <Spinner />}
-                          {total != null && <Badge tone="ink">{t("git.examples", { n: (partRows(p, total) ?? total).toLocaleString() })}</Badge>}
+                        <div className="row" style={{ minWidth: 0 }}>
+                          <Icon size={14} aria-hidden="true" style={{ flex: "none" }} />
+                          <span className="id" title={p.train} style={{ minWidth: 0 }}>{p.source === "hub" ? p.train : o ? `${o.repo} · ${o.branch}` : f.basename(p.train)}</span>
                         </div>
+                        {(o?.commit || info?.loading || total != null) && (
+                          <div className="row wrap">
+                            {o?.commit && <span className="small mono muted">{o.commit.slice(0, 7)}</span>}
+                            {info?.loading && <Spinner />}
+                            {total != null && <Badge tone="ink">{t("data.rows", { n: f.num(partRows(p, total) ?? total, 0) })}</Badge>}
+                          </div>
+                        )}
                         <span className="small muted" style={{ overflowWrap: "anywhere" }}>{describe(p, info)}</span>
                         {ocr && p.ocr_task === "formula" && <span className="small muted">{t("examples.ocrTask")}</span>}
                         {capped && (
                           <div className="row wrap" style={{ alignItems: "center" }}>
                             <span className="small">{total != null
-                              ? t("parts.limit", { n: p.max_rows!.toLocaleString(), total: total.toLocaleString() })
-                              : t("parts.limitSome", { n: p.max_rows!.toLocaleString() })}</span>
+                              ? t("parts.limit", { n: f.num(p.max_rows!, 0), total: f.num(total, 0) })
+                              : t("parts.limitSome", { n: f.num(p.max_rows!, 0) })}</span>
                             <button className="btn small" onClick={() => keepAllRows(key)}>{t("data.useAll")}</button>
                           </div>
                         )}
@@ -383,8 +402,12 @@ export function DataStep() {
                         {refetchErrors[key] && <span className="small mono" style={{ color: "var(--critical)", overflowWrap: "anywhere" }}>{refetchErrors[key]}</span>}
                       </div>
                       <div className="row">
-                        <button className="btn small ghost" onClick={() => setSelected(key)} aria-label={t("parts.show")} title={t("parts.show")} aria-pressed={key === activeKey}><Eye size={14} /></button>
-                        <button className="btn small ghost" onClick={() => removePart(key)} aria-label={t("parts.remove")} title={t("parts.remove")}><X size={14} /></button>
+                        {parts.length > 1 && (
+                          <button className="btn small ghost" onClick={() => setSelected(key)} aria-label={t("parts.show")} title={t("parts.show")} aria-pressed={key === activeKey}><Eye size={14} /></button>
+                        )}
+                        {/* solo un repositorio pide confirmación: hay que volver a bajarlo; ficheros y conjuntos del Hub se quitan al momento */}
+                        <ConfirmButton className="btn small ghost" ariaLabel={t("parts.remove")} title={t("parts.remove")} skip={p.source !== "git"}
+                          confirm={<><X size={14} />{t("parts.confirmRemove")}</>} onConfirm={() => removePart(key)}><X size={14} /></ConfirmButton>
                       </div>
                     </div>
                   );
@@ -413,6 +436,7 @@ export function DataStep() {
                 options={[{ value: "local", label: t("data.local"), icon: ICONS.local }, { value: "hub", label: t("data.hub"), icon: ICONS.hub },
                   { value: "git", label: t("data.git"), icon: ICONS.git }]} />
               {addFrom === "local" && (
+                <div className="stack tight">
                 <div className="row wrap">
                   {ocr ? (
                     <>
@@ -427,20 +451,28 @@ export function DataStep() {
                       )}
                     </>
                   )}
-                  <span className="small muted grow">{ocr ? `${t("data.imagesHelp")} ${t("data.dropHint")}` : `${t("data.formats")} ${t("data.dropHint")}`}</span>
+                </div>
+                <span className="small muted">{ocr ? `${t("data.imagesHelp")} ${t("data.dropHint")}` : `${t("data.formats")} ${t("data.dropHint")}`}</span>
                 </div>
               )}
               {addFrom === "hub" && (
-                <div className="grid" style={{ gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto", alignItems: "end" }}>
+                <div className="stack">
                   <Field label={t("data.hubId")}>
-                    <input className="input mono" placeholder="organización/conjunto" value={hubId} onChange={(e) => setHubId(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && addHub(hubId.trim(), hubConfig.trim(), hubSplit.trim())} />
+                    <div className="row">
+                      <input className="input mono grow" placeholder={t("data.hubIdPlaceholder")} value={hubId} onChange={(e) => setHubId(e.target.value)} onKeyDown={onHubEnter} />
+                      <button className="btn primary" onClick={submitHub} disabled={!hubDatasetId(hubId) || hubLoading}>
+                        {hubLoading ? <Spinner /> : <Database size={15} />}{t(parts.length ? "parts.add" : "data.load")}
+                      </button>
+                    </div>
                   </Field>
-                  <Field label="config"><input className="input mono" placeholder="default" value={hubConfig} onChange={(e) => setHubConfig(e.target.value)} /></Field>
-                  <Field label="split"><input className="input mono" placeholder="train" value={hubSplit} onChange={(e) => setHubSplit(e.target.value)} /></Field>
-                  <button className="btn primary" onClick={() => addHub(hubId.trim(), hubConfig.trim(), hubSplit.trim())} disabled={!hubId.includes("/") || hubLoading}>
-                    {hubLoading ? <Spinner /> : <Database size={15} />}{t(parts.length ? "parts.add" : "data.load")}
-                  </button>
+                  <div className="grid two">
+                    <Field label={t("data.hubConfig")} help={t("data.hubConfigHelp")}>
+                      <input className="input mono" placeholder="default" value={hubConfig} onChange={(e) => setHubConfig(e.target.value)} onKeyDown={onHubEnter} />
+                    </Field>
+                    <Field label={t("data.hubSplit")} help={t("data.hubSplitHelp")}>
+                      <input className="input mono" placeholder="train" value={hubSplit} onChange={(e) => setHubSplit(e.target.value)} onKeyDown={onHubEnter} />
+                    </Field>
+                  </div>
                 </div>
               )}
               {addFrom === "git" && <GitSource task={draft.task} addLabel={t(parts.length ? "parts.add" : "examples.use")} onPick={pickGit} />}
@@ -450,7 +482,7 @@ export function DataStep() {
           {!advanced && data.max_rows && (
             <Notice>
               <div className="row between wrap">
-                <span className="small">{t("data.limit", { n: data.max_rows.toLocaleString() })}</span>
+                <span className="small">{t("data.limit", { n: f.num(data.max_rows, 0) })}</span>
                 <button className="btn small" onClick={() => setData({ max_rows: null })}>{t("data.useAll")}</button>
               </div>
             </Notice>
@@ -480,17 +512,21 @@ export function DataStep() {
         <Panel title={t("examples.title")} hint={t("examples.help")}>
           <div className="choices">
             {EXAMPLES[draft.task]!.map((example) => (
-              <div key={`${example.id}-${example.config}`} className="choice" style={{ cursor: "default" }}>
+              <div key={`${example.id}-${example.config}`} className="choice static">
                 <span className="name">{example.id}{example.config ? ` · ${example.config}` : ""}</span>
                 <span className="desc">{example.about[lang === "en" ? 1 : 0]}</span>
                 <span className="row wrap">
-                  <Badge tone="ink">{example.lang.toUpperCase()}</Badge>
+                  <Badge tone="ink" title={t(example.lang === "es" ? "examples.langEs" : "examples.langEn")}>{example.lang.toUpperCase()}</Badge>
                   <Badge>{t("data.rows", { n: f.compact(example.rows) })}</Badge>
                 </span>
                 {example.ocrTask && <span className="small muted">{t("examples.ocrTask")}</span>}
                 <span className="row">
-                  <button className="btn small primary" disabled={hubLoading} onClick={() => pickExample(example)}><Database size={14} />{t(parts.length ? "parts.add" : "examples.use")}</button>
-                  <button className="btn small ghost" onClick={() => openExternal(`https://huggingface.co/datasets/${example.id}`)} aria-label="Hugging Face">
+                  <button className="btn small primary" disabled={hubLoading} onClick={() => pickExample(example)}>
+                    {picking === `${example.id}-${example.config}`
+                      ? <><Spinner size={14} />{t("common.loading")}</>
+                      : <><Database size={14} />{t(parts.length ? "parts.add" : "examples.use")}</>}
+                  </button>
+                  <button className="btn small ghost" onClick={() => openExternal(`https://huggingface.co/datasets/${example.id}`)} title={t("examples.open")} aria-label={t("examples.open")}>
                     <ExternalLink size={14} />
                   </button>
                 </span>
@@ -500,12 +536,14 @@ export function DataStep() {
         </Panel>
       )}
 
-      {(hubLoading || activeInfo?.loading) && <Spinner />}
+      {(hubLoading || activeInfo?.loading) && <div className="row small muted"><Spinner />{t("data.loading")}</div>}
 
       {preview && (
         <Panel title={parts.length > 1 && activePart ? t("parts.previewOf", { name: partName(activePart) }) : t("data.preview")} actions={
           <div className="row">
-            {preview.total != null && <Badge tone="ink">{t("data.rows", { n: preview.total.toLocaleString() })}</Badge>}
+            {preview.total != null && <Badge tone="ink">{activePart?.max_rows && activePart.max_rows < preview.total
+              ? t("data.rowsOf", { n: f.num(activePart.max_rows, 0), total: f.num(preview.total, 0) })
+              : t("data.rows", { n: f.num(preview.total, 0) })}</Badge>}
             {preview.size_mb != null && preview.size_mb > 0 && <Badge>{f.num(preview.size_mb, 1)} MB</Badge>}
           </div>
         }>
@@ -515,12 +553,12 @@ export function DataStep() {
               <>
             <div className="row wrap">
               <span className="label">{t("data.detected")}</span>
-              {detected ? <Badge tone="ok">{data.format}</Badge> : <Badge tone="warn">{t("data.unknown")}</Badge>}
+              {detected ? <Badge tone="ok" title={data.format}>{formatLabel(data.format, t)}</Badge> : <Badge tone="warn">{t("data.unknown")}</Badge>}
               {(advanced || !detected) && (
                 <select className="select" style={{ width: 220 }} value={formats.includes(data.format) ? data.format : ""}
                   onChange={(e) => { setData({ format: e.target.value, columns: {} }); recheckMapping(); }} aria-label={t("data.format")}>
                   <option value="" disabled>—</option>
-                  {formats.map((format) => <option key={format} value={format}>{format}</option>)}
+                  {formats.map((format) => <option key={format} value={format}>{formatLabel(format, t)} · {format}</option>)}
                 </select>
               )}
             </div>
@@ -532,7 +570,7 @@ export function DataStep() {
                   {fields.map((field) => {
                     const name = field.replace("?", "");
                     return (
-                      <Field key={name} label={<span className="mono">{name}{field.endsWith("?") ? " (opcional)" : ""}</span>}>
+                      <Field key={name} label={<span>{columnLabel(name, t)} <span className="mono muted">{name}</span>{field.endsWith("?") ? ` (${t("data.optional")})` : ""}</span>}>
                         <select className="select" value={data.columns[name] ?? ""} onChange={(e) => {
                           const columns = { ...data.columns };
                           if (e.target.value) columns[name] = e.target.value; else delete columns[name];
@@ -553,7 +591,7 @@ export function DataStep() {
               <div className="stack tight">
                 <div className="row wrap">
                   <span className="label">{t("data.detected")}</span>
-                  {formatsByPart[activeIndex] ? <Badge tone="ok">{formatsByPart[activeIndex]}</Badge> : <Badge tone="warn">{t("data.unknown")}</Badge>}
+                  {formatsByPart[activeIndex] ? <Badge tone="ok" title={formatsByPart[activeIndex] ?? undefined}>{formatLabel(formatsByPart[activeIndex], t)}</Badge> : <Badge tone="warn">{t("data.unknown")}</Badge>}
                 </div>
                 <span className="small muted">{t("parts.mapOnFirst", { name: partName(parts[0]) })}</span>
               </div>
@@ -581,7 +619,7 @@ export function DataStep() {
 
       {local.length > 0 && (checking || stats) && <DataCheck checking={checking} hubSkipped={local.length < parts.length} />}
 
-      <div className="grid two">
+      <div className="grid two fold">
         {advanced ? <EvalPanel /> : (
           <Panel title={t("data.eval")} hint={t("data.evalHelp")}>
             <span className="small">{t("data.simpleEval", { p: Math.round(data.eval_fraction * 100) })}</span>
@@ -666,16 +704,16 @@ function DataCheck({ checking, hubSkipped }: { checking: boolean; hubSkipped: bo
   const cut = task === "cpt" ? null : overShare(stats, length);
   const pct = (n: number) => f.num((n / Math.max(1, stats.rows)) * 100, n / Math.max(1, stats.rows) < 0.1 ? 1 : 0);
   const warnings: { tone: "warn" | "danger"; text: string; action?: ReactNode }[] = [];
-  if (stats.invalid) warnings.push({ tone: "danger", text: t("check.invalid", { n: stats.invalid.toLocaleString() }) });
-  if (task === "ocr" && stats.missing_images) warnings.push({ tone: "danger", text: t("check.missingImages", { n: stats.missing_images.toLocaleString() }) });
+  if (stats.invalid) warnings.push({ tone: "danger", text: t("check.invalid", { n: f.num(stats.invalid, 0) }) });
+  if (task === "ocr" && stats.missing_images) warnings.push({ tone: "danger", text: t("check.missingImages", { n: f.num(stats.missing_images, 0) }) });
   if (task !== "cpt" && stats.rows < 50 && !hubSkipped) warnings.push({ tone: "warn", text: t(task === "ocr" ? "check.fewImages" : "check.few", { n: stats.rows }) });
-  if (stats.duplicates > Math.max(1, stats.rows * 0.01)) warnings.push({ tone: "warn", text: t("check.duplicates", { n: stats.duplicates.toLocaleString(), p: pct(stats.duplicates) }) });
-  if (stats.empty) warnings.push({ tone: "warn", text: t(task === "ocr" ? "check.noText" : "check.empty", { n: stats.empty.toLocaleString() }) });
-  if (task === "sft" && stats.no_reply) warnings.push({ tone: "warn", text: t("check.noReply", { n: stats.no_reply.toLocaleString() }) });
+  if (stats.duplicates > Math.max(1, stats.rows * 0.01)) warnings.push({ tone: "warn", text: t("check.duplicates", { n: f.num(stats.duplicates, 0), p: pct(stats.duplicates) }) });
+  if (stats.empty) warnings.push({ tone: "warn", text: t(task === "ocr" ? "check.noText" : "check.empty", { n: f.num(stats.empty, 0) }) });
+  if (task === "sft" && stats.no_reply) warnings.push({ tone: "warn", text: t("check.noReply", { n: f.num(stats.no_reply, 0) }) });
   if (cut != null && cut > 0.02) {
-    warnings.push({ tone: "warn", text: t("check.truncated", { p: f.num(cut * 100, cut < 0.1 ? 1 : 0), len: length.toLocaleString() }),
+    warnings.push({ tone: "warn", text: t("check.truncated", { p: f.num(cut * 100, cut < 0.1 ? 1 : 0), len: f.num(length, 0) }),
       action: suggestion && suggestion > length ? <button className="btn small" onClick={() => edit((d) => ({ ...d, train: { ...d.train, max_length: suggestion } }))}>
-        {t("check.use", { len: suggestion.toLocaleString() })}</button> : undefined });
+        {t("check.use", { len: f.num(suggestion, 0) })}</button> : undefined });
   }
   // con varias partes, una que el núcleo no pudo revisar (Parquet, JSON enorme) deja una nota aunque haya filas de las demás
   if (stats.note && stats.rows) warnings.push({ tone: "warn", text: t("check.partial", { note: stats.note }) });
@@ -690,28 +728,28 @@ function DataCheck({ checking, hubSkipped }: { checking: boolean; hubSkipped: bo
       <div className="stack">
         {skipped}
         <div className="figs">
-          <Stat label={t(task === "ocr" ? "check.images" : "check.rows")} value={(task === "ocr" ? stats.images ?? stats.rows : stats.rows).toLocaleString()} detail={task === "sft" && stats.conversations ? `${f.num(stats.turns_mean, 1)} turnos de media` : undefined} />
-          <Stat label={t(task === "ocr" ? "check.textTokens" : "check.tokens")} value={`≈ ${Math.round(stats.tokens_mean).toLocaleString()}`}
-            detail={t("check.tokensDetail", { p50: stats.tokens_p50.toLocaleString(), p95: stats.tokens_p95.toLocaleString(), max: stats.tokens_max.toLocaleString() })} />
-          <Stat label={t("check.repeated")} value={stats.duplicates.toLocaleString()} detail={stats.duplicates ? `${pct(stats.duplicates)} %` : undefined} />
-          <Stat label={t("check.broken")} value={(stats.empty + stats.invalid).toLocaleString()} />
+          <Stat label={t(task === "ocr" ? "check.images" : "check.rows")} value={f.num(task === "ocr" ? stats.images ?? stats.rows : stats.rows, 0)} detail={task === "sft" && stats.conversations ? t("check.turns", { n: f.num(stats.turns_mean, 1) }) : undefined} />
+          <Stat label={t(task === "ocr" ? "check.textTokens" : "check.tokens")} value={`≈ ${f.num(stats.tokens_mean, 0)}`}
+            detail={t("check.tokensDetail", { p50: f.num(stats.tokens_p50, 0), p95: f.num(stats.tokens_p95, 0), max: f.num(stats.tokens_max, 0) })} />
+          <Stat label={t("check.repeated")} value={f.num(stats.duplicates, 0)} detail={stats.duplicates ? `${pct(stats.duplicates)} %` : undefined} />
+          <Stat label={t("check.broken")} value={f.num(stats.empty + stats.invalid, 0)} />
         </div>
         {warnings.map((w, i) => (
           <Notice key={i} tone={w.tone}><div className="row between wrap"><span className="small">{w.text}</span>{w.action}</div></Notice>
         ))}
         {!warnings.length && <Notice tone="ok"><span className="small">{t("check.good")}</span></Notice>}
         {suggestion && (mode === "simple"
-          ? <span className="small muted">{t("check.applied", { len: suggestion.toLocaleString() })}</span>
+          ? <span className="small muted">{t("check.applied", { len: f.num(suggestion, 0) })}</span>
           : suggestion !== length && !(cut != null && cut > 0.02) && (
             <div className="row wrap">
-              <span className="small muted">{t("check.suggest", { len: suggestion.toLocaleString() })}</span>
-              <button className="btn small" onClick={() => edit((d) => ({ ...d, train: { ...d.train, max_length: suggestion } }))}>{t("check.use", { len: suggestion.toLocaleString() })}</button>
+              <span className="small muted">{t("check.suggest", { len: f.num(suggestion, 0) })}</span>
+              <button className="btn small" onClick={() => edit((d) => ({ ...d, train: { ...d.train, max_length: suggestion } }))}>{t("check.use", { len: f.num(suggestion, 0) })}</button>
             </div>
           ))}
         {task === "classification" && stats.labels.length > 0 && (
           <div className="stack tight">
             <span className="label">{t("check.labels", { n: stats.label_kinds })}</span>
-            <div className="row wrap">{stats.labels.map(([label, n]) => <Badge key={label}>{label || "∅"} · {n.toLocaleString()}</Badge>)}</div>
+            <div className="row wrap">{stats.labels.map(([label, n]) => <Badge key={label}>{label || "∅"} · {f.num(n, 0)}</Badge>)}</div>
           </div>
         )}
       </div>

@@ -58,6 +58,11 @@ export function elapsedSince(iso: string | null | undefined, until?: string | nu
   return (end - new Date(iso).getTime()) / 1000;
 }
 
+/** Nombre del proveedor de la nube para mostrar. */
+export function provider(p: string | null | undefined): string {
+  return p === "runpod" ? "RunPod" : p === "vast" ? "Vast.ai" : p ?? "";
+}
+
 export function basename(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }

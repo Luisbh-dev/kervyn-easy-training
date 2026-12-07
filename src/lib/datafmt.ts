@@ -1,5 +1,6 @@
 // Formatos de datos por tarea (el motor hace lo mismo en engine/ket/data.py; aquí, para orientar en la pantalla).
 
+import type { Key } from "./i18n";
 import type { Task } from "./types";
 
 export const FORMAT_FIELDS: Record<string, string[]> = {
@@ -22,6 +23,18 @@ export const FORMATS_FOR: Record<Task, string[]> = {
   classification: ["labeled"],
   ocr: ["image_text"],
 };
+
+/** Nombre legible de un formato («Pregunta y respuesta»); si no es uno conocido, su identificador. */
+export function formatLabel(format: string | null | undefined, t: (key: Key) => string): string {
+  if (!format) return "—";
+  return format in FORMAT_FIELDS ? t(`fmt.${format}` as Key) : format;
+}
+
+const ROLES = ["messages", "prompt", "completion", "system", "instruction", "input", "output", "text", "anchor", "positive", "negative", "label", "image", "task"];
+/** Nombre legible de una columna de un formato («Consulta» para anchor); si no es una conocida, su nombre. */
+export function columnLabel(role: string, t: (key: Key) => string): string {
+  return ROLES.includes(role) ? t(`col.${role}` as Key) : role;
+}
 
 const ALIASES: Record<string, string[]> = {
   messages: ["messages", "conversations", "conversation", "chat", "dialog", "turns"],

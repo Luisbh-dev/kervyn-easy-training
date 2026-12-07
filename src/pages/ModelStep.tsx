@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
-import { BookOpen, Code2, ExternalLink, Layers, ListChecks, MessagesSquare, ScanText, Search, ShieldAlert } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { BookOpen, Code2, ExternalLink, Layers, ListChecks, Lock, MessagesSquare, ScanText, Search, ShieldAlert } from "lucide-react";
 import { api, openExternal } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { useStore } from "../lib/store";
-import { defaultTrain, estimateVram, fit, methodsFor, ocrFamily, recommendMethod, TASKS, usesAdapters } from "../lib/presets";
+import { defaultTrain, estimateVram, fit, methodsFor, ocrFamily, qloraOk, recommendMethod, TASKS, usesAdapters } from "../lib/presets";
+import { hubModelId } from "../lib/hubIds";
 import { targetMemory } from "./TrainStep";
 import * as f from "../lib/format";
 import type { ModelSummary, Task } from "../lib/types";
@@ -23,6 +24,13 @@ export function ModelStep() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [custom, setCustom] = useState("");
+  // error al elegir un modelo (de la lista o escrito): se enseña junto a donde se eligió
+  const [pickError, setPickError] = useState<{ text: string; custom: boolean } | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  // el foco al buscador sin desplazar la página hasta él
+  useEffect(() => { searchRef.current?.focus({ preventScroll: true }); }, []);
+  // acepta «org/modelo» o un enlace de huggingface.co
+  const customId = hubModelId(custom);
 
   useEffect(() => { api.hfKervyn().then(setKervyn).catch(() => setKervyn([])); }, []);
 
@@ -45,7 +53,12 @@ export function ModelStep() {
     edit((d) => ({ ...d, task, method, train: { ...defaultTrain(task, method, model?.params ?? null), ocr_task: d.train.ocr_task } }));
   };
 
-  const choose = async (id: string) => {
+  const choose = async (id: string, fromCustom = false) => {
+    // por si el modelo no existe: se vuelve a lo que había
+    // solo se restaura una elección confirmada (con su ficha); si no, se vuelve a vacío
+    const prevModel = useStore.getState().model;
+    const prevId = prevModel && prevModel.id === useStore.getState().draft.model.id ? prevModel.id : "";
+    setPickError(null);
     edit((d) => ({ ...d, model: { ...d.model, id } }));
     setModel(null);
     const seq = useStore.getState().draftSeq;
@@ -57,11 +70,16 @@ export function ModelStep() {
       setModel(detail);
       const memory = system?.gpus[0]?.memory_gb ?? null;
       const train = defaultTrain(draft.task, draft.method, detail.params);
-      const method = recommendMethod(detail.params, draft.task, train, memory, detail);
+      // sin QLoRA donde no puede funcionar (Mac, AMD, CPU)
+      const method = recommendMethod(detail.params, draft.task, train, memory, detail,
+        qloraOk(useStore.getState().draft.target, system, useStore.getState().envs));
       edit((d) => ({ ...d, method, train: { ...defaultTrain(d.task, method, detail.params), ocr_task: d.train.ocr_task },
         name: d.name || `${id.split("/").pop()?.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${d.task}` }));
     } catch (e) {
-      if (current()) setError(String(e));
+      if (!current()) return;
+      edit((d) => ({ ...d, model: { ...d.model, id: prevId } }));
+      setModel(prevModel);
+      setPickError({ text: String(e), custom: fromCustom });
     }
   };
 
@@ -96,7 +114,7 @@ export function ModelStep() {
           <div className="stack">
             <div className="search">
               <Search size={16} />
-              <input className="input" placeholder={t("model.search")} value={query} onChange={(e) => setQuery(e.target.value)} autoFocus />
+              <input className="input" placeholder={t("model.search")} value={query} onChange={(e) => setQuery(e.target.value)} ref={searchRef} />
             </div>
             {!query && kervynForTask.length > 0 && (
               <div className="stack tight">
@@ -108,22 +126,25 @@ export function ModelStep() {
               <span className="eyebrow row">{query ? t("model.results") : t("model.popular")} {loading && <Spinner size={12} />}</span>
               {error && <Notice tone="danger"><span className="small">{error}</span></Notice>}
               <div className="panel flush" style={{ maxHeight: 420, overflow: "auto" }}>
-                {others.length ? <ModelRows models={others} selected={draft.model.id} onPick={choose} /> : !loading && <div className="empty small">—</div>}
+                {others.length ? <ModelRows models={others} selected={draft.model.id} onPick={choose} /> : !loading && !error && <div className="empty small">{query.trim() ? t("model.none", { q: query.trim(), task: t(`task.${draft.task}` as const) }) : "—"}</div>}
               </div>
             </div>
             <div className="field">
               <label>{t("model.custom")}</label>
               <div className="row">
-                <input className="input mono" placeholder="organización/modelo" value={custom} onChange={(e) => setCustom(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && custom.includes("/") && choose(custom.trim())} />
-                <button className="btn" disabled={!custom.includes("/")} onClick={() => choose(custom.trim())}>{t("model.use")}</button>
+                <input className="input mono" placeholder={t("model.idPlaceholder")} value={custom} onChange={(e) => setCustom(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && customId && choose(customId, true)} />
+                <button className="btn" disabled={!customId} onClick={() => customId && choose(customId, true)}>{t("model.use")}</button>
               </div>
+              {pickError?.custom && <Notice tone="danger"><span className="small">{pickError.text}</span></Notice>}
             </div>
           </div>
         </Panel>
 
         <Panel title={t("model.selected")}>
-          {!draft.model.id ? <span className="muted small">—</span> : !model ? <Spinner /> : (
+          <div className="stack">
+            {pickError && !pickError.custom && <Notice tone="danger"><span className="small">{pickError.text}</span></Notice>}
+          {!draft.model.id ? <span className="muted small">—</span> : !model ? <span className="row small muted"><Spinner />{t("common.loading")}</span> : (
             <div className="stack">
               <div className="row between">
                 <strong className="mono" style={{ wordBreak: "break-all" }}>{model.id}</strong>
@@ -168,6 +189,7 @@ export function ModelStep() {
               </button>
             </div>
           )}
+          </div>
         </Panel>
       </div>
     </div>
@@ -187,12 +209,12 @@ function ModelRows({ models, selected, onPick }: { models: ModelSummary[]; selec
   return (
     <div className="model-list">
       {models.map((m) => (
-        <button key={m.id} className={`model-row ${selected === m.id ? "on" : ""}`} onClick={() => onPick(m.id)} aria-pressed={selected === m.id}>
+        <button key={m.id} className={`model-row ${selected === m.id ? "on" : ""}`} title={m.id} onClick={() => onPick(m.id)} aria-pressed={selected === m.id}>
           <span className="id">{m.id}</span>
           <span className="meta">
             {m.kervyn && <Badge tone="ok">Kervyn</Badge>}
             {m.params != null && <Badge>{f.params(m.params)}</Badge>}
-            {m.gated && <Badge tone="warn" title={t("model.gatedHelp")}>{t("model.gated")}</Badge>}
+            {m.gated && <Badge tone="warn" title={t("model.gatedHelp")}><Lock size={11} />{t("model.license")}</Badge>}
             {tooBig(m.params) && <Badge tone="danger" title={t("train.fitNo")}>{t("train.noFit")}</Badge>}
             <Badge>↓ {f.compact(m.downloads)}</Badge>
           </span>

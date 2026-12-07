@@ -13,35 +13,33 @@ import chipLayers from "../assets/kervyn-mark-capas-on-dark.svg";
 
 export function Home() {
   const t = useT();
-  const { system, engine, setEngine, go, resetDraft, edit, openRun, setModel } = useStore();
+  const { system, engine, go, resetDraft, edit, openRun, setModel, draft } = useStore();
+  const setup = useStore((s) => s.setup);
+  const setupEngine = useStore((s) => s.setupEngine);
   const [jobs, setJobs] = useState<JobMeta[]>([]);
   const [kervyn, setKervyn] = useState<ModelSummary[] | null>(null);
-  const [installing, setInstalling] = useState(false);
-  const [log, setLog] = useState<string[]>([]);
-  const [setupError, setSetupError] = useState<string | null>(null);
+  const [kervynError, setKervynError] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
+
+  const loadKervyn = () => {
+    setKervyn(null);
+    setKervynError(false);
+    api.hfKervyn().then(setKervyn).catch(() => { setKervyn([]); setKervynError(true); });
+  };
 
   useEffect(() => {
     api.jobList().then(setJobs).catch(() => setJobs([]));
-    api.hfKervyn().then(setKervyn).catch(() => setKervyn([]));
-    const stop = on<{ stage: string; line: string }>("engine-setup", ({ line }) => setLog((prev) => [...prev.slice(-300), line]));
-    return () => { stop.then((u) => u()); };
+    loadKervyn();
+    // la lista de ejecuciones recientes se mantiene al día con los cambios de estado
+    const stopMeta = on<JobMeta>("job-meta", () => { api.jobList().then(setJobs).catch(() => undefined); });
+    return () => { stopMeta.then((u) => u()); };
   }, []);
 
-  useEffect(() => { logRef.current?.scrollTo(0, logRef.current.scrollHeight); }, [log]);
+  useEffect(() => { logRef.current?.scrollTo(0, logRef.current.scrollHeight); }, [setup.log]);
 
-  const setup = async () => {
-    setInstalling(true);
-    setSetupError(null);
-    setLog([]);
-    try {
-      setEngine(await api.engineSetup());
-    } catch (e) {
-      setSetupError(String(e));
-    } finally {
-      setInstalling(false);
-    }
-  };
+  // con un ajuste ya empezado, el botón grande lo retoma en vez de tirarlo
+  const launched = useStore((s) => s.launched);
+  const started = draft !== launched && !!(draft.model.id || draft.data.train);
 
   const startWith = (model: ModelSummary) => {
     resetDraft();
@@ -66,7 +64,14 @@ export function Home() {
         <h1>{t("home.title")}</h1>
         <p className="lead">{t("home.lead")}</p>
         <div className="row wrap">
-          <button className="btn primary" onClick={() => { resetDraft(); go("new"); }}><Sparkles size={16} />{t("home.start")}</button>
+          {started ? (
+            <>
+              <button className="btn primary" onClick={() => go("new")}><ArrowRight size={16} />{t("home.resume")}</button>
+              <button className="btn" onClick={() => { resetDraft(); go("new"); }}><Sparkles size={16} />{t("home.startOther")}</button>
+            </>
+          ) : (
+            <button className="btn primary" onClick={() => { resetDraft(); go("new"); }}><Sparkles size={16} />{t("home.start")}</button>
+          )}
           <button className="btn" onClick={() => go("runs")}>{t("nav.runs")}</button>
         </div>
         <div className="families">
@@ -116,20 +121,23 @@ export function Home() {
               </div>
             )}
             {engine?.message && !engine.ready && <span className="small muted">{engine.message}</span>}
-            {setupError && <Notice tone="danger"><span className="mono small">{setupError}</span></Notice>}
+            {setup.error && <Notice tone="danger"><span className="mono small">{setup.error}</span></Notice>}
             <div className="row">
-              <button className={`btn ${engine?.ready ? "" : "primary"}`} disabled={installing} onClick={setup}>
-                {installing ? <Spinner /> : <Wrench size={15} />}
+              <button className={`btn ${engine?.ready ? "" : "primary"}`} disabled={setup.running} onClick={() => setupEngine()}>
+                {setup.running ? <Spinner /> : <Wrench size={15} />}
                 {engine?.ready ? t("home.engineRepair") : t("home.engineSetup")}
               </button>
             </div>
-            {log.length > 0 && <div className="console" ref={logRef}>{log.join("\n")}</div>}
+            {setup.running && <span className="row small muted"><Spinner size={14} />{t("home.engineRunning")}</span>}
+            {setup.log.length > 0 && <div className="console" ref={logRef}>{setup.log.join("\n")}</div>}
           </div>
         </Panel>
       </div>
 
       <Panel title={<span className="row"><span className="sec-label">Kervyn-AI</span>{t("home.kervyn")}</span>} hint="huggingface.co/Kervyn-AI">
-        {kervyn == null ? <Spinner /> : kervyn.length === 0 ? <span className="muted small">—</span> : (
+        {kervyn == null ? <Spinner /> : kervynError ? (
+          <Empty action={<button className="btn small" onClick={loadKervyn}>{t("common.retry")}</button>}>{t("home.kervynError")}</Empty>
+        ) : kervyn.length === 0 ? <span className="muted small">—</span> : (
           <div className="choices">
             {kervyn.map((m) => (
               <button key={m.id} className={`choice ${m.tasks.some((task) => task === "embeddings" || task === "reranker") ? "embed" : "on"}`} onClick={() => startWith(m)}>
@@ -149,7 +157,9 @@ export function Home() {
       </Panel>
 
       <Panel title={t("home.recent")} actions={jobs.length > 0 && <button className="btn small ghost" onClick={() => go("runs")}>{t("nav.runs")} <ArrowRight size={14} /></button>}>
-        {jobs.length === 0 ? <Empty>{t("home.none")}</Empty> : (
+        {jobs.length === 0 ? (
+          <Empty action={<button className="btn small" onClick={() => go("new")}><Sparkles size={14} />{t("nav.new")}</button>}>{t("home.none")}</Empty>
+        ) : (
           <div className="model-list">
             {jobs.slice(0, 5).map((job) => (
               <button key={job.id} className="model-row" onClick={() => openRun(job.id)}>

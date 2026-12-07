@@ -24,6 +24,11 @@ export async function on<T>(event: string, handler: (payload: T) => void): Promi
   return listen<T>(event, (e) => handler(e.payload));
 }
 
+/** Trabajos que esta ventana ha lanzado o vuelto a seguir en esta sesión: los sigue ella (con su vigilante de gasto y el borrado
+ *  al final). Tras reiniciar la aplicación está vacío, así que una máquina que quedó en marcha vuelve a avisar. */
+const followed = new Set<string>();
+export function isFollowed(id: string): boolean { return followed.has(id); }
+
 export const api = {
   systemInfo: () => call<SystemInfo>("system_info"),
   engineStatus: () => call<EngineStatus>("engine_status"),
@@ -43,12 +48,12 @@ export const api = {
     call<FilePreview>("preview_file", { path, limit, task, extensions: extensions?.length ? extensions : null }),
   engineInspect: (draft: Draft) => call<Record<string, unknown>>("engine_inspect", { draft }),
   jobCreate: (draft: Draft) => call<JobMeta>("job_create", { draft }),
-  jobStart: (id: string) => call<JobMeta>("job_start", { id }),
+  jobStart: (id: string) => call<JobMeta>("job_start", { id }).then((meta) => { followed.add(id); return meta; }),
   jobStop: (id: string, force = false) => call<void>("job_stop", { id, force }),
   jobList: () => call<JobMeta[]>("job_list"),
   jobGet: (id: string) => call<{ meta: JobMeta; job: Draft; events: JobEvent[]; dir: string }>("job_get", { id }),
   jobDelete: (id: string) => call<void>("job_delete", { id }),
-  jobReattach: (id: string) => call<void>("job_reattach", { id }),
+  jobReattach: (id: string) => call<void>("job_reattach", { id }).then(() => { followed.add(id); }),
   jobGenerate: (id: string, prompt: string, tuned: boolean) => call<{ text: string }>("job_generate", { id, prompt, tuned }),
   /** Lo que lee el OCR base (`tuned` = false) o el ajustado en una imagen o un PDF. */
   jobOcr: (id: string, path: string, tuned: boolean, mode: "page" | "block", task: "text" | "table" | "formula" = "text") =>

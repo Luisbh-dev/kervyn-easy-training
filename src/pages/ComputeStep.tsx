@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
-import { Cloud, KeyRound, Monitor, PlugZap, RefreshCw, Save, Server, Settings2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Cloud, KeyRound, Monitor, PlugZap, RefreshCw, Save, Server, Settings2, Wrench } from "lucide-react";
 import { api, pickKey } from "../lib/api";
-import { useT } from "../lib/i18n";
+import { useT, type Key } from "../lib/i18n";
 import { useStore } from "../lib/store";
-import { estimateVram, fit, targetFor } from "../lib/presets";
+import { useSecret } from "../lib/useSecret";
+import { parseSsh } from "../lib/ssh";
+import { estimateVram, fit, qloraOk, targetFor } from "../lib/presets";
 import { useEstimate } from "../lib/estimate";
 import * as f from "../lib/format";
 import type { CloudGpu, RemoteInfo, SshEnv, Target } from "../lib/types";
@@ -23,6 +25,8 @@ export function recommendGpus(gpus: CloudGpu[], need: number | null, count = 3):
 export function ComputeStep() {
   const t = useT();
   const { draft, edit, system, engine, model, go, envs } = useStore();
+  const setup = useStore((s) => s.setup);
+  const setupEngine = useStore((s) => s.setupEngine);
   const target = draft.target;
   const setTarget = (next: Target) => edit((d) => ({ ...d, target: next }));
   const need = estimateVram(model?.params ?? null, draft.task, draft.method, draft.train, draft.lora.r)?.total ?? null;
@@ -81,11 +85,14 @@ export function ComputeStep() {
             {!engine?.ready && (
               <Notice tone="warn">
                 <div className="row between wrap">
-                  <span>{t("home.engineHelp")}</span>
-                  <button className="btn small" onClick={() => go("home")}>{t("home.engineSetup")}</button>
+                  <span>{setup.running ? t("home.engineRunning") : t("home.engineHelp")}</span>
+                  <button className="btn small" disabled={setup.running} onClick={() => setupEngine()}>
+                    {setup.running ? <Spinner size={14} /> : <Wrench size={14} />}{t("home.engineSetup")}
+                  </button>
                 </div>
               </Notice>
             )}
+            {!engine?.ready && setup.error && <Notice tone="danger"><span className="small mono">{setup.error}</span></Notice>}
             {!system?.gpus.length && <Notice tone="warn">{t("home.noGpu")}</Notice>}
             {system?.gpus[0] && need && <FitLine need={need} have={system.gpus[0].memory_gb} />}
           </div>
@@ -102,13 +109,16 @@ export function ComputeStep() {
 
 function FitLine({ need, have }: { need: number; have: number }) {
   const t = useT();
+  const { draft, system, envs } = useStore();
   const status = fit(need, have);
+  // sin QLoRA disponible (o si ya es el método) el consejo no lo recomienda
+  const noKey = !qloraOk(draft.target, system, envs) || draft.method === "qlora" ? "train.fitNoNoQlora" : "train.fitNo";
   return (
-    <div className="row">
+    <div className="row wrap">
       <span className="small">{t("train.memory")}: <strong className="mono">≈ {f.gb(need)}</strong> {t("train.memoryOf", { gb: f.gb(have, 0) })}</span>
       {status === "ok" && <Badge tone="ok">{t("train.fitOk")}</Badge>}
       {status === "tight" && <Badge tone="warn">{t("train.fitTight")}</Badge>}
-      {status === "no" && <Badge tone="danger">{t("train.fitNo")}</Badge>}
+      {status === "no" && <><Badge tone="danger">{t("train.noFit")}</Badge><span className="small muted" style={{ flexBasis: "100%" }}>{t(noKey)}</span></>}
     </div>
   );
 }
@@ -141,8 +151,8 @@ function SavedServerPanel({ target, need }: { target: Extract<Target, { kind: "s
       <div className="stack">
         <div className="leaders">
           <Leader k={t("compute.host")} v={`${env.user}@${env.host}:${env.port}`} />
-          <Leader k={t("compute.key")} v={env.key ?? "~/.ssh"} />
-          <Leader k={t("envs.test")} v={env.checked ? f.when(env.checked) : t("envs.never")} />
+          <Leader k={t("compute.keyShort")} v={env.key ?? "~/.ssh"} />
+          <Leader k={t("compute.lastTest")} v={env.checked ? f.when(env.checked) : t("envs.never")} />
         </div>
         {env.probe?.gpus.map((g, i) => <div className="row" key={i}><strong className="grow">{g.name}</strong><Badge tone="ink">{f.gb(g.memory_gb, 0)}</Badge>{g.cuda && <Badge>CUDA {g.cuda}</Badge>}</div>)}
         {state === "down" && <Notice tone="danger"><span className="small mono" style={{ whiteSpace: "pre-wrap" }}>{env.probe?.message}</span></Notice>}
@@ -184,14 +194,15 @@ function SshPanel({ target, setTarget, need }: { target: Extract<Target, { kind:
     <Panel title={t("compute.ssh")}>
       <div className="stack">
         <div className="grid" style={{ gridTemplateColumns: "minmax(0, 2fr) 90px minmax(0, 1fr)" }}>
-          <Field label={t("compute.host")}><input className="input mono" placeholder="gpu.miempresa.com" value={target.host} onChange={(e) => setTarget({ ...target, host: e.target.value })} /></Field>
+          <Field label={t("compute.host")}><input className="input mono" placeholder={t("envs.hostPlaceholder")} value={target.host} onChange={(e) => setTarget({ ...target, host: e.target.value })}
+            onBlur={() => { const p = parseSsh(target.host); if (p) setTarget({ ...target, ...p, key: p.key ?? target.key }); }} /></Field>
           <Field label={t("compute.port")}><NumberInput value={target.port} onChange={(v) => setTarget({ ...target, port: Math.round(v ?? 22) })} /></Field>
           <Field label={t("compute.user")}><input className="input mono" value={target.user} onChange={(e) => setTarget({ ...target, user: e.target.value })} /></Field>
         </div>
         <Field label={t("compute.key")}>
           <div className="row">
             <input className="input mono" value={target.key ?? ""} placeholder="~/.ssh/id_ed25519" onChange={(e) => setTarget({ ...target, key: e.target.value || null })} />
-            <button className="btn" onClick={async () => { const k = await pickKey(); if (k) setTarget({ ...target, key: k }); }} aria-label={t("compute.key")}><KeyRound size={15} /></button>
+            <button type="button" className="btn" onClick={async () => { const k = await pickKey(); if (k) setTarget({ ...target, key: k }); }} title={t("envs.pickKey")} aria-label={t("envs.pickKey")}><KeyRound size={15} /></button>
           </div>
         </Field>
         <div className="row">
@@ -218,13 +229,7 @@ function SshPanel({ target, setTarget, need }: { target: Extract<Target, { kind:
   );
 }
 
-function useKey(name: string) {
-  const [has, setHas] = useState<boolean | null>(null);
-  useEffect(() => { api.secretsStatus().then((s) => setHas(!!s[name]?.set)).catch(() => setHas(false)); }, [name]);
-  return has;
-}
-
-function BudgetFields({ target, setTarget }: { target: Extract<Target, { kind: "runpod" | "vast" }>; setTarget: (t: Target) => void }) {
+function BudgetFields({ target, setTarget, balance, provider }: { target: Extract<Target, { kind: "runpod" | "vast" }>; setTarget: (t: Target) => void; balance: number | null; provider: string }) {
   const t = useT();
   const advanced = useStore((s) => s.mode === "advanced");
   const hours = target.price_hour ? target.budget_usd / target.price_hour : null;
@@ -249,19 +254,24 @@ function BudgetFields({ target, setTarget }: { target: Extract<Target, { kind: "
           <input className="input mono" value={target.image ?? ""} placeholder="pytorch/pytorch:latest" onChange={(e) => setTarget({ ...target, image: e.target.value.trim() || null })} />
         </Field>
       )}
+      {target.keep && <Notice tone="warn"><span className="small">{t("compute.keepWarn", { p: target.price_hour ? f.money(target.price_hour) : "—", provider })}</span></Notice>}
+      {balance != null && balance < target.budget_usd && <Notice tone="warn"><span className="small">{t("compute.lowBalance", { provider, balance: f.money(balance), cap: f.money(target.budget_usd) })}</span></Notice>}
     </div>
   );
 }
 
 /** Modo sencillo: las tres GPU recomendadas como tarjetas; la más barata va elegida de entrada. */
-function GpuPicks({ gpus, selected, need, onPick }: { gpus: CloudGpu[]; selected: string; need: number | null; onPick: (g: CloudGpu) => void }) {
+function GpuPicks({ gpus, selected, need, onPick, vast }: { gpus: CloudGpu[]; selected: string; need: number | null; onPick: (g: CloudGpu) => void; vast?: boolean }) {
   const t = useT();
+  const setMode = useStore((s) => s.setMode);
   const picks = recommendGpus(gpus, need);
+  const usable = gpus.filter((g) => g.availability?.toUpperCase() !== "NONE");
   const key = (g: CloudGpu) => (g.offer_id ? String(g.offer_id) : g.id);
   useEffect(() => {
     if (picks.length && !picks.some((g) => key(g) === selected)) onPick(picks[0]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gpus, need]);
+  if (!usable.length) return <Notice tone="warn"><div className="row between wrap"><span>{t(vast ? "compute.noGpus" : "compute.noGpusRunpod")}</span><button className="btn small" onClick={() => setMode("advanced")}>{t("mode.toAdvanced")}</button></div></Notice>;
   if (!picks.length) return <Notice tone="warn">{t("compute.noneFits")}</Notice>;
   return (
     <div className="stack tight">
@@ -282,15 +292,21 @@ function GpuPicks({ gpus, selected, need, onPick }: { gpus: CloudGpu[]; selected
   );
 }
 
+/** Disponibilidad de RunPod con palabras de la interfaz. */
+const AVAIL: Record<string, Key> = { HIGH: "compute.availHigh", MEDIUM: "compute.availMedium", LOW: "compute.availLow" };
+
 function GpuTable({ gpus, selected, need, onPick, vast }: { gpus: CloudGpu[]; selected: string; need: number | null; onPick: (g: CloudGpu) => void; vast?: boolean }) {
   const t = useT();
+  if (gpus.length === 0) return <Notice tone="warn">{t(vast ? "compute.noGpus" : "compute.noGpusRunpod")}</Notice>;
   return (
+    <div className="stack tight">
+    <span className="small muted">{t("compute.pick")}</span>
     <div className="table-wrap" style={{ maxHeight: 340 }}>
-      <table className="data">
+      <table className="data pick" aria-label={t("compute.pick")}>
         <thead>
           <tr>
             <th>{t("common.gpu")}</th><th className="num">VRAM</th><th className="num">USD{t("compute.perHour")}</th>
-            {vast ? <><th>{t("compute.region")}</th><th className="num">fiab.</th><th className="num">Mb/s</th></> : <th>disp.</th>}
+            {vast ? <><th>{t("compute.region")}</th><th className="num">{t("compute.reliability")}</th><th className="num">{t("compute.network")}</th></> : <th>{t("compute.availability")}</th>}
             <th />
           </tr>
         </thead>
@@ -298,13 +314,15 @@ function GpuTable({ gpus, selected, need, onPick, vast }: { gpus: CloudGpu[]; se
           {gpus.map((g) => {
             const key = vast ? String(g.offer_id) : g.id;
             const status = fit(need, g.memory_gb);
+            const a = AVAIL[(g.availability ?? "").toUpperCase()];
             return (
-              <tr key={key} onClick={() => onPick(g)} style={{ cursor: "pointer", boxShadow: key === selected ? "inset 2px 0 0 var(--accent)" : undefined, fontWeight: key === selected ? 700 : undefined }}>
-                <td>{key === selected ? "● " : ""}{g.name}</td>
+              <tr key={key} className={key === selected ? "on" : ""} tabIndex={0} aria-selected={key === selected} onClick={() => onPick(g)}
+                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPick(g); } }}>
+                <td>{key === selected && <Check size={13} aria-hidden="true" style={{ verticalAlign: "-2px", marginRight: 5 }} />}{g.name}</td>
                 <td className="num">{f.num(g.memory_gb, 0)} GB</td>
                 <td className="num">{f.num(g.price_hour, 3)}</td>
                 {vast ? <><td>{g.location}</td><td className="num">{g.reliability ? `${f.num(g.reliability * 100, 1)} %` : "—"}</td><td className="num">{f.num(g.download_mbps, 0)}</td></>
-                  : <td>{g.availability.toLowerCase()}</td>}
+                  : <td>{a ? t(a) : g.availability?.toLowerCase()}</td>}
                 <td>{status === "no" ? <Badge tone="danger">{t("compute.small")}</Badge> : status === "unknown" ? null : <Badge tone={status === "ok" ? "ok" : "warn"}>{t("compute.fits")}</Badge>}</td>
               </tr>
             );
@@ -312,12 +330,13 @@ function GpuTable({ gpus, selected, need, onPick, vast }: { gpus: CloudGpu[]; se
         </tbody>
       </table>
     </div>
+    </div>
   );
 }
 
 function RunpodPanel({ target, setTarget, need }: { target: Extract<Target, { kind: "runpod" }>; setTarget: (t: Target) => void; need: number | null }) {
   const t = useT();
-  const hasKey = useKey("runpod_api_key");
+  const hasKey = useSecret("runpod_api_key");
   const { go, mode } = useStore();
   const advanced = mode === "advanced";
   const [region, setRegion] = useState("europe");
@@ -325,18 +344,23 @@ function RunpodPanel({ target, setTarget, need }: { target: Extract<Target, { ki
   const [balance, setBalance] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // solo vale la última respuesta pedida: una lenta que llega tarde no pisa a la nueva
+  const seq = useRef(0);
   const cloud = advanced ? target.cloud : "SECURE";
   const where = advanced ? region : "europe";
   const load = async () => {
+    const mine = ++seq.current;
     setLoading(true);
     setError(null);
     try {
-      setGpus(await api.runpodGpus(cloud, where));
-      setBalance(await api.runpodBalance());
+      const list = await api.runpodGpus(cloud, where);
+      if (mine === seq.current) setGpus(list);
+      const money = await api.runpodBalance();
+      if (mine === seq.current) setBalance(money);
     } catch (e) {
-      setError(String(e));
+      if (mine === seq.current) setError(String(e));
     } finally {
-      setLoading(false);
+      if (mine === seq.current) setLoading(false);
     }
   };
   useEffect(() => { if (hasKey) load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [hasKey, cloud, where]);
@@ -355,8 +379,9 @@ function RunpodPanel({ target, setTarget, need }: { target: Extract<Target, { ki
           </div>
         )}
         {error && <Notice tone="danger"><span className="small mono">{error}</span></Notice>}
+        {(hasKey === null || (hasKey && !gpus && !error)) &&<div className="row small muted"><Spinner size={14} />{t("compute.loadingGpus")}</div>}
         {gpus && (advanced ? <GpuTable gpus={gpus} selected={target.gpu} need={need} onPick={pick} /> : <GpuPicks gpus={gpus} selected={target.gpu} need={need} onPick={pick} />)}
-        <BudgetFields target={target} setTarget={setTarget} />
+        <BudgetFields target={target} setTarget={setTarget} balance={balance} provider="RunPod" />
       </div>
     </Panel>
   );
@@ -364,7 +389,7 @@ function RunpodPanel({ target, setTarget, need }: { target: Extract<Target, { ki
 
 function VastPanel({ target, setTarget, need }: { target: Extract<Target, { kind: "vast" }>; setTarget: (t: Target) => void; need: number | null }) {
   const t = useT();
-  const hasKey = useKey("vast_api_key");
+  const hasKey = useSecret("vast_api_key");
   const { go, mode } = useStore();
   const advanced = mode === "advanced";
   const [region, setRegion] = useState("europe");
@@ -373,20 +398,38 @@ function VastPanel({ target, setTarget, need }: { target: Extract<Target, { kind
   const [balance, setBalance] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // solo vale la última respuesta pedida: una lenta que llega tarde no pisa a la nueva
+  const seq = useRef(0);
   const where = advanced ? region : "europe";
   const load = async () => {
+    const mine = ++seq.current;
     setLoading(true);
     setError(null);
     try {
-      setOffers(await api.vastOffers(Math.max(8, Math.ceil((need ?? 12) * 1.1)), where, advanced ? maxPrice : 3, target.disk_gb));
-      setBalance(await api.vastBalance());
+      const list = await api.vastOffers(Math.max(8, Math.ceil((need ?? 12) * 1.1)), where, advanced ? maxPrice : 3, target.disk_gb);
+      if (mine === seq.current) {
+        setOffers(list);
+        // si la oferta elegida ya no sale (precio máximo o disco nuevos), se quita para que no se alquile una oculta
+        const current = useStore.getState().draft.target;
+        if (current.kind === "vast" && current.offer_id && !list.some((o) => o.offer_id === current.offer_id)) {
+          setTarget({ ...current, offer_id: 0, gpu: "", price_hour: 0, memory_gb: null });
+        }
+      }
+      const money = await api.vastBalance();
+      if (mine === seq.current) setBalance(money);
     } catch (e) {
-      setError(String(e));
+      if (mine === seq.current) setError(String(e));
     } finally {
-      setLoading(false);
+      if (mine === seq.current) setLoading(false);
     }
   };
-  useEffect(() => { if (hasKey) load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [hasKey, where]);
+  // al cambiar el precio máximo, el disco o el modo se vuelve a pedir (con espera, para no pedir en cada tecla)
+  useEffect(() => {
+    if (!hasKey) return;
+    const timer = setTimeout(load, 400);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasKey, where, advanced, maxPrice, target.disk_gb]);
   const pick = (g: CloudGpu) => setTarget({ ...target, offer_id: g.offer_id ?? 0, gpu: g.name, price_hour: g.price_hour, memory_gb: g.memory_gb });
   if (hasKey === false) return <Panel><Notice tone="warn"><div className="row between wrap"><span>{t("compute.needKey", { p: "Vast.ai" })}</span><button className="btn small" onClick={() => go("settings")}>{t("nav.settings")}</button></div></Notice></Panel>;
   return (
@@ -402,9 +445,10 @@ function VastPanel({ target, setTarget, need }: { target: Extract<Target, { kind
           </div>
         )}
         {error && <Notice tone="danger"><span className="small mono">{error}</span></Notice>}
+        {(hasKey === null || (hasKey && !offers && !error)) && <div className="row small muted"><Spinner size={14} />{t("compute.loadingGpus")}</div>}
         {offers && (advanced ? <GpuTable vast gpus={offers} selected={String(target.offer_id)} need={need} onPick={pick} />
-          : <GpuPicks gpus={offers} selected={String(target.offer_id)} need={need} onPick={pick} />)}
-        <BudgetFields target={target} setTarget={setTarget} />
+          : <GpuPicks vast gpus={offers}selected={String(target.offer_id)} need={need} onPick={pick} />)}
+        <BudgetFields target={target} setTarget={setTarget} balance={balance} provider="Vast.ai" />
       </div>
     </Panel>
   );
